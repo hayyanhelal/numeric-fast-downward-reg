@@ -25,10 +25,20 @@ class EagerSearch : public SearchEngine {
     std::unique_ptr<StateOpenList> open_list;
     ScalarEvaluator *f_evaluator;
 
+    /*
+      Lazy evaluation (astar(..., lazy=true)): a state taken from the open
+      list is evaluated again with this heuristic. If its value has risen, it
+      is put back into the open list instead of being expanded.
+    */
+    Heuristic *lazy_evaluator;
+    long long num_lazy_reevaluations;
+    long long num_lazy_requeued;
+
     std::vector<Heuristic *> heuristics;
     std::vector<Heuristic *> preferred_operator_heuristics;
 
     std::shared_ptr<PruningMethod> pruning_method;
+    bool use_symmetry;
 
     std::pair<SearchNode, bool> fetch_next_node();
     void start_f_value_statistics(EvaluationContext &eval_context);

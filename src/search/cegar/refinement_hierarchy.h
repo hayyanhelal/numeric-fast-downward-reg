@@ -5,6 +5,10 @@
 #include <memory>
 #include <utility>
 #include <vector>
+#include <optional>
+
+#include "../numeric/interval.h"
+#include "../numeric_pdbs/numeric_helper.h"
 
 class State;
 
@@ -22,10 +26,14 @@ class Node;
   this structure a directed acyclic graph (instead of a tree).
 */
 class RefinementHierarchy {
+    numeric_pdb_helper::NumericTaskProxy numeric_task_proxy;
+
     std::unique_ptr<Node> root;
 
+    void dump(const Node *node, int level) const;
+
 public:
-    RefinementHierarchy();
+    RefinementHierarchy(const numeric_pdb_helper::NumericTaskProxy& numeric_task_proxy);
     ~RefinementHierarchy() = default;
 
     RefinementHierarchy(RefinementHierarchy &&other);
@@ -35,11 +43,15 @@ public:
     Node *get_root() const {
         return root.get();
     }
+
+    void dump() const;
 };
 
 
 class Node {
-    static const int LEAF_NODE = -1;
+    friend class RefinementHierarchy;
+
+    static const int LEAF_NODE = -std::numeric_limits<int>::max();
     /*
       While right_child is always the node of a (possibly split) abstract
       state, left_child may be a helper node. We add helper nodes to the
@@ -54,8 +66,15 @@ class Node {
     int var;
     int value;
 
+    // For numeric variables
+    bool is_numeric : 1;
+    bool is_lower_bound : 1;
+
     // Estimated cost to nearest goal state from this node's state.
     int h;
+
+    // Leaf nodes only: id of the abstract state, set by regular::CegarAbstraction.
+    int abstract_state_id;
 
 public:
     Node();
@@ -70,6 +89,9 @@ public:
       child as their right child and the next helper node as their left child.
     */
     std::pair<Node *, Node *> split(int var, const std::vector<int> &values);
+    std::pair<Node *, Node *> split_numeric(int var,
+                                            std::optional<int> lower_bound,
+                                            std::optional<int> upper_bound);
 
     bool is_split() const {
         assert((!left_child && !right_child &&
@@ -98,6 +120,14 @@ public:
 
     int get_h_value() const {
         return h;
+    }
+
+    void set_abstract_state_id(int id) {
+        abstract_state_id = id;
+    }
+
+    int get_abstract_state_id() const {
+        return abstract_state_id;
     }
 };
 }

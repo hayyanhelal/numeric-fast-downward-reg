@@ -16,6 +16,8 @@
 #include "../utils/markup.h"
 #include "../utils/memory.h"
 
+#include "../numeric_pdbs/numeric_helper.h"
+
 #include <algorithm>
 #include <cassert>
 #include <sstream>
@@ -45,8 +47,9 @@ AdditiveCartesianHeuristic::AdditiveCartesianHeuristic(const Options &opts)
       use_general_costs(opts.get<bool>("use_general_costs")),
       pick_split(static_cast<PickSplit>(opts.get<int>("pick"))),
       num_abstractions(0),
-      num_states(0) {
-    verify_no_axioms(task_proxy);
+      num_states(0),
+      debug(opts.get<bool>("debug")) {
+    verify_no_non_numeric_axioms(task_proxy);
     verify_no_conditional_effects(task_proxy);
 
     for (OperatorProxy op : task_proxy.get_operators())
@@ -99,8 +102,8 @@ void AdditiveCartesianHeuristic::build_abstractions(
             max(1, (max_states - num_states) / rem_subtasks),
             timer.get_remaining_time() / rem_subtasks,
             use_general_costs,
-            pick_split);
-
+            pick_split,
+            debug);
         ++num_abstractions;
         num_states += abstraction.get_num_states();
         assert(num_states <= max_states);
@@ -112,6 +115,8 @@ void AdditiveCartesianHeuristic::build_abstractions(
             opts.set<int>("cost_type", NORMAL);
             opts.set<shared_ptr<AbstractTask>>("transform", subtask);
             opts.set<bool>("cache_estimates", cache_h_values);
+            opts.set<bool>("redundant_constraints", false);
+            opts.set<bool>("rounding_up", false);
             heuristics.push_back(
                 utils::make_unique_ptr<CartesianHeuristic>(
                     opts, abstraction.get_refinement_hierarchy()));
@@ -191,7 +196,7 @@ static Heuristic *_parse(OptionParser &parser) {
     parser.add_list_option<shared_ptr<SubtaskGenerator>>(
         "subtasks",
         "subtask generators",
-        "[landmarks(),goals()]");
+        "[goals()]"); // landmarks()
     parser.add_option<int>(
         "max_states",
         "maximum sum of abstract states over all abstractions",
@@ -206,14 +211,18 @@ static Heuristic *_parse(OptionParser &parser) {
     pick_strategies.push_back("RANDOM");
     pick_strategies.push_back("MIN_UNWANTED");
     pick_strategies.push_back("MAX_UNWANTED");
+    pick_strategies.push_back("MIN_SPLITS_DONE");
+    pick_strategies.push_back("MAX_SPLITS_DONE");
     pick_strategies.push_back("MIN_REFINED");
     pick_strategies.push_back("MAX_REFINED");
     pick_strategies.push_back("MIN_HADD");
     pick_strategies.push_back("MAX_HADD");
     parser.add_enum_option(
-        "pick", pick_strategies, "split-selection strategy", "MAX_REFINED");
+        "pick", pick_strategies, "split-selection strategy", "MAX_UNWANTED");
     parser.add_option<bool>(
         "use_general_costs", "allow negative costs in cost partitioning", "true");
+    parser.add_option<bool>(
+        "debug", "debug output", "false");
     Heuristic::add_options_to_parser(parser);
     Options opts = parser.parse();
     if (parser.dry_run())

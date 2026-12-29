@@ -144,7 +144,7 @@ void IntervalRelaxationHeuristic::setup_exploration(const State& state) {
     planning_graph.push_back(nstate);
 }
 
-void IntervalRelaxationHeuristic::relaxed_exploration() {
+bool IntervalRelaxationHeuristic::relaxed_exploration() {
     int unsolved_goals = goal_propositions.size();
     for (auto goal : goal_propositions)
     	if (goal->reached_in_layer == 0) --unsolved_goals; // initially solved goals
@@ -230,9 +230,19 @@ void IntervalRelaxationHeuristic::relaxed_exploration() {
 //    	}
 //    	cout << "Phase " << planning_graph.size() << ", relaxed state = " << endl;
 //    	nextState.dump();
+    	bool extended = false;
+    	for (size_t i = 0; i < nextState.size(); ++i) {
+    		if (nextState.get_val(i).extends(planning_graph.back().get_val(i))) {
+    			extended = true;
+    			break;
+    		}
+    	}
+    	if (!extended)
+    		break;
     	planning_graph.push_back(nextState);
 //    	planning_graph.back().dump();
     }
+    return unsolved_goals == 0;
 }
 
 bool IntervalRelaxationHeuristic::dead_ends_are_reliable() const {

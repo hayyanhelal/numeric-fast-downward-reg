@@ -98,7 +98,14 @@ struct LinearNumericCondition {
     return LinearNumericCondition(_coefficients, _constant);
   }
 
-  bool simple_condition(int v, bool precision) {
+  /*
+    True if v is the only variable with a nonzero coefficient. precision was
+    declared bool, so 1e-6 became 1.0 and coefficients of +-1 counted as zero:
+    a redundant sum like (fire - 1) + (has-water - 1) >= 0 then passed as a
+    condition on fire alone and gave fire >= 2 before put-out-fire, i.e. the
+    unsound lower bound 1 after it (forestfire: goal fire = 0 infeasible).
+  */
+  bool simple_condition(int v, double precision) const {
     size_t v_size = static_cast<size_t>(v);
     assert(v_size < coefficients.size());
     for (size_t c_id = 0; c_id < coefficients.size(); ++c_id) {
@@ -118,9 +125,10 @@ std::ostream &operator<<(std::ostream &os, const LinearNumericCondition &lnc);
 struct NumericVariable {
   int id_var;
   int id_abstract_task;
+  double initial_value;
   double upper_bound;
   double lower_bound;
-  NumericVariable(int id_, int id_at, double lb_, double ub_);
+  NumericVariable(int id_, int id_at, double init_, double lb_, double ub_);
 };
 
 /* NumericTaskProxy */
@@ -252,7 +260,7 @@ class NumericTaskProxy {
   const string &get_proposition_name(int p_id) const { return proposition_names[p_id]; }
   double get_small_m(int p_id) const { return small_m[p_id]; }
   double get_epsilon(int p_id) const { return epsilon[p_id]; }
-  const set<int> &get_mutex_actions(int op_id) const { return mutex_actions[op_id]; }
+  set<int> get_mutex_actions(int op_id) const;  // computed when it is asked for
   bool get_dominance(int i, int j) const { return dominance_conditions[i][j]; }
   static bool redundant_constraints;
 
@@ -272,6 +280,9 @@ class NumericTaskProxy {
   void build_numeric_goals(const TaskProxy &task_proxy);
   void generate_possible_achievers(const TaskProxy &task_proxy);
   void calculates_bounds_numeric_variables(double infinity);
+  void analyze_semantic_lower_bounds();
+  bool can_prove_non_negative_lower_bound(int var_id) const;
+  double get_max_single_var_lower_bound_precondition(int op_id, int var_id) const;
   void calculates_small_m(double infinity);
   void calculates_epsilons();
   double calculates_epsilon(double value) const;
@@ -324,7 +335,10 @@ class NumericTaskProxy {
                                 // greater, 0, otherwise;
 
   // mutex actions
-  std::vector<set<int>> mutex_actions;
+  std::vector<std::vector<std::pair<int, int>>> mutex_preconditions;  // (variable, value) of each action
+  std::vector<std::vector<std::pair<int, int>>> mutex_effects;
+  std::vector<bool> mutex_forget;
+  size_t n_mutex_variables = 0;
 
   std::vector<std::vector<bool>> dominance_conditions;
 };

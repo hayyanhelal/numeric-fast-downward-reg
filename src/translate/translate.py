@@ -1,4 +1,4 @@
-#! /usr/bin/env python
+#! /usr/bin/env python3
 # -*- coding: utf-8 -*-
 
 from __future__ import print_function
@@ -46,6 +46,16 @@ simplified_effect_condition_counter = 0
 added_implied_precondition_counter = 0
 
 
+def resolve_numeric_axiom_effect(effect, num_axiom_map):
+    seen = set()
+    while effect in num_axiom_map:
+        if effect in seen:
+            break
+        seen.add(effect)
+        effect = num_axiom_map[effect].effect
+    return effect
+
+
 def strips_to_sas_dictionary(groups, num_axioms, num_axiom_map, num_fluents, assert_partial, include_numeric=True):       
     dictionary = {}
     numeric_dictionary = {}
@@ -77,12 +87,16 @@ def strips_to_sas_dictionary(groups, num_axioms, num_axiom_map, num_fluents, ass
                 numeric_dictionary[axiom.effect]= num_count
                 num_count += 1
         for axiom_effect in redundant_axioms:
-                numeric_dictionary[axiom_effect] = numeric_dictionary[num_axiom_map[axiom_effect].effect]        
+            canonical_effect = resolve_numeric_axiom_effect(axiom_effect, num_axiom_map)
+            if canonical_effect not in numeric_dictionary:
+                numeric_dictionary[canonical_effect] = num_count
+                num_count += 1
+            numeric_dictionary[axiom_effect] = numeric_dictionary[canonical_effect]
         fluent_list = list(num_fluents)
 #         print("List of all numeric fluents:")
 #         for element in fluent_list:
 #             print("   %s" % element)
-        fluent_list.sort(lambda x,y: cmp(str(x), str(y)))
+        fluent_list.sort(key=lambda x: str(x))
         for fluent in fluent_list: # are partially contained in num_axiom
             if fluent not in numeric_dictionary:
 #                print("Num-Variable #%d \t-> %s" % (num_count, fluent))
@@ -674,7 +688,7 @@ def translate_task(strips_to_sas, ranges, translation_key, numeric_strips_to_sas
     num_axiom_layers = [-1] * num_count
     num_axiom_layer = 0
     for layer in num_axioms_by_layer:
-        num_axioms_by_layer[layer].sort(lambda x,y: cmp(x.name,y.name))
+        num_axioms_by_layer[layer].sort(key=lambda x: x.name)
         for axiom in num_axioms_by_layer[layer]:
             if axiom.effect not in num_axiom_map:
                 var = numeric_strips_to_sas[axiom.effect]
@@ -689,7 +703,7 @@ def translate_task(strips_to_sas, ranges, translation_key, numeric_strips_to_sas
 
     for axiom in comparison_axioms[1]:
         axiom_layers[axiom.effect] = num_axiom_layer
-    for atom, layer in axiom_layer_dict.iteritems():
+    for atom, layer in axiom_layer_dict.items():
         assert layer >= 0
         [(var, val)] = strips_to_sas[atom]
         axiom_layers[var] = layer + num_axiom_layer + 1
@@ -735,7 +749,7 @@ def translate_task(strips_to_sas, ranges, translation_key, numeric_strips_to_sas
 
     return sas_tasks.SASTask(variables, numeric_variables, mutexes, sas_init, sas_goal,
                              operators, axioms, comparison_axioms[1], sas_num_axioms,
-							 global_constraint_dict_list[0].items()[0], sas_metric,
+							 next(iter(global_constraint_dict_list[0].items())), sas_metric,
                              init_constant_predicates, init_constant_numerics)
 
 def trivial_task(solvable):

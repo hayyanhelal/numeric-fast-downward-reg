@@ -175,18 +175,12 @@ void GlobalOperator::dump() const {
     cout << " (" << cost << ")" << endl;
 }
 
-void GlobalOperator::set_cost(ap_float init_cost) {
-//	if(DEBUG) cout << "Recomputing cost of operator " << name << endl;
-	ap_float old_cost = cost;
-    if (g_use_metric) {
-    	assert(g_state_registry);
-    	vector<ap_float> initial_numeric = g_initial_state().get_numeric_vars();
-    	vector<ap_float> initial_metric = vector<ap_float>(g_initial_state_numeric.size()); // this is bigger than needed, but we discard it anyways
-    	g_state_registry->get_numeric_successor(initial_numeric, initial_metric, (*this));
-    	cost = g_state_registry->evaluate_metric(initial_numeric) - init_cost;
-    } else
-    	cost = 1;
-    if (DEBUG && old_cost != cost) cout << "Cost of Operator " << name << " changed from " << old_cost << " to " << cost << endl;
+ap_float GlobalOperator::get_metric_change(ap_float init_cost) const {
+    assert(g_state_registry);
+    vector<ap_float> numeric_values = g_initial_state().get_numeric_vars();
+    vector<ap_float> metric_values(g_initial_state_numeric.size()); // discarded
+    g_state_registry->get_numeric_successor(numeric_values, metric_values, *this);
+    return g_state_registry->evaluate_metric(numeric_values) - init_cost;
 }
 
 GlobalOperator::GlobalOperator(PropositionalAxiom convert_from_axiom) :

@@ -1,5 +1,8 @@
 #include "numeric_helper.h"
 
+#include <functional>
+
+#include <limits>
 #include <sstream>
 
 #include "../axioms.h"
@@ -48,9 +51,10 @@ std::ostream &operator<<(std::ostream &os, const LinearNumericCondition &lnc) {
   return os;
 }
 
-NumericVariable::NumericVariable(int id_, int id_at, double lb_, double ub_)
+NumericVariable::NumericVariable(int id_, int id_at, double init_, double lb_, double ub_)
     : id_var(id_),
       id_abstract_task(id_at),
+      initial_value(init_),
       upper_bound(ub_),
       lower_bound(lb_) {}
 
@@ -71,6 +75,7 @@ NumericTaskProxy::NumericTaskProxy(const TaskProxy &task, bool separate_constant
 
   if (numeric) {
     calculates_bounds_numeric_variables(infinity);
+    analyze_semantic_lower_bounds();
     calculates_small_m(infinity);
     calculates_epsilons();
   }
@@ -100,9 +105,9 @@ void NumericTaskProxy::build_numeric_variables(const TaskProxy &task_proxy) {
   id_numeric_variable_inv.assign(num_variables.size(), -1);
   for (size_t num_id = 0; num_id < num_variables.size(); ++num_id) {
     if (num_variables[num_id].get_var_type() == regular) {
-      NumericVariable nv(numeric_variables.size(), num_id,
-                         num_variables[num_id].get_initial_state_value(),
-                         num_variables[num_id].get_initial_state_value());
+      double initial_value = num_variables[num_id].get_initial_state_value();
+      NumericVariable nv(numeric_variables.size(), num_id, initial_value,
+                         initial_value, initial_value);
       id_numeric_variable_inv[num_id] = numeric_variables.size();
       numeric_variables.push_back(nv);
     }
@@ -135,7 +140,32 @@ void NumericTaskProxy::build_artificial_variables(const TaskProxy &task_proxy) {
 
   // populate artificial variables using ass axioms
   // initialize artificial variables
-  for (size_t ax_id = 0; ax_id < assignment_axioms.size(); ++ax_id) {
+  /*
+    The axioms are not written in dependency order, so expand them in a
+    topological order: otherwise a nested derived variable that is used
+    before its own axiom is processed would be treated as a constant (its
+    initial value), e.g. "c1 - (c0 + 1) >= 0" would become "c1 - 7 >= 0".
+  */
+  vector<int> axiom_order;
+  {
+    int num_axioms = assignment_axioms.size();
+    vector<int> producer(num_variables.size(), -1);
+    for (int i = 0; i < num_axioms; ++i)
+      producer[assignment_axioms[i].get_assignment_variable().get_id()] = i;
+    vector<int> mark(num_axioms, 0);
+    function<void(int)> visit = [&](int i) {
+      if (mark[i] != 0) return;
+      mark[i] = 1;
+      for (int var : {assignment_axioms[i].get_left_variable().get_id(),
+                      assignment_axioms[i].get_right_variable().get_id()}) {
+        if (var >= 0 && producer[var] >= 0) visit(producer[var]);
+      }
+      mark[i] = 2;
+      axiom_order.push_back(i);
+    };
+    for (int i = 0; i < num_axioms; ++i) visit(i);
+  }
+  for (int ax_id : axiom_order) {
     int affected_variable =
         assignment_axioms[ax_id].get_assignment_variable().get_id();
     int lhs = assignment_axioms[ax_id].get_left_variable().get_id();
@@ -655,47 +685,46 @@ void NumericTaskProxy::build_actions(const TaskProxy &task, bool separate_consta
 }
 
 void NumericTaskProxy::build_mutex_actions(const TaskProxy &task) {
-  // cout << "---"  << endl;
+  // Only the facts of the actions are stored. Storing all pairs of mutex actions needed about 48 bytes per pair, i.e.
+  // 8.8 GB for 13,561 actions (mprime p18), and only the compilations use them.
   OperatorsProxy ops = task.get_operators();
-  VariablesProxy vars = task.get_variables();
-  mutex_actions.assign(ops.size(), set<int>());
+  mutex_preconditions.assign(ops.size(), vector<pair<int, int>>());
+  mutex_effects.assign(ops.size(), vector<pair<int, int>>());
+  mutex_forget.assign(ops.size(), false);
+  n_mutex_variables = task.get_variables().size();
   for (size_t op_id = 0; op_id < ops.size(); ++op_id) {
-    // two actions are mutex
     const OperatorProxy &op = ops[op_id];
-    vector<int> precondition(vars.size(), -1);
-    vector<int> postcondition(vars.size(), -1);
-    for (FactProxy condition : op.get_preconditions()) {
-      int pre_var_id = condition.get_variable().get_id();
-      precondition[pre_var_id] = condition.get_value();
-    }
+    for (FactProxy condition : op.get_preconditions())
+      mutex_preconditions[op_id].push_back(make_pair(condition.get_variable().get_id(), condition.get_value()));
     for (EffectProxy effect_proxy : op.get_effects()) {
       FactProxy effect = effect_proxy.get_fact();
-      int var = effect.get_variable().get_id();
-      postcondition[var] = effect.get_value();
+      mutex_effects[op_id].push_back(make_pair(effect.get_variable().get_id(), effect.get_value()));
     }
-    //
-    for (size_t op_a_id = 0; op_a_id < ops.size(); ++op_a_id) {
-      if (op_id == op_a_id) continue;
-      const OperatorProxy &op_a = ops[op_a_id];
-      for (EffectProxy effect_proxy : op_a.get_effects()) {
-        FactProxy effect = effect_proxy.get_fact();
-        int var = effect.get_variable().get_id();
-        int post = effect.get_value();
-        // This is a SHAMEFUL HACK when you apply the tnf transformation
-        if (op_a.get_name().find("forget") == 0 &&
-            ops[op_id].get_name().find("forget") == 0)
-          continue;
-        if ((precondition[var] != post && precondition[var] != -1) ||
-            (postcondition[var] != post)) {
-          mutex_actions[op_id].insert(op_a_id);
-          // if (op_a.get_name().find("forget")==0 &&
-          // ops[op_id].get_name().find("forget")==0)
-          //    cout << op_a.get_name() << " " << ops[op_id].get_name() << " are
-          //    mutex" << endl;
-        }
+    mutex_forget[op_id] = op.get_name().find("forget") == 0;
+  }
+}
+
+set<int> NumericTaskProxy::get_mutex_actions(int op_id) const {
+  set<int> result;
+  vector<int> precondition(n_mutex_variables, -1);
+  vector<int> postcondition(n_mutex_variables, -1);
+  for (const auto &fact : mutex_preconditions[op_id])
+    precondition[fact.first] = fact.second;
+  for (const auto &fact : mutex_effects[op_id])
+    postcondition[fact.first] = fact.second;
+  for (size_t op_a_id = 0; op_a_id < mutex_effects.size(); ++op_a_id) {
+    if (static_cast<size_t>(op_id) == op_a_id) continue;
+    // This is a SHAMEFUL HACK when you apply the tnf transformation
+    if (mutex_forget[op_a_id] && mutex_forget[op_id]) continue;
+    for (const auto &fact : mutex_effects[op_a_id]) {
+      int var = fact.first, post = fact.second;
+      if ((precondition[var] != post && precondition[var] != -1) || postcondition[var] != post) {
+        result.insert(op_a_id);
+        break;
       }
     }
   }
+  return result;
 }
 
 void NumericTaskProxy::generate_possible_achievers(const TaskProxy &task) {
@@ -864,6 +893,104 @@ void NumericTaskProxy::calculates_bounds_numeric_variables(double infinity) {
     // cout << "numeric variable " << num_id << " [" <<
     // numeric_variables[num_id].lower_bound
     //<< "," << numeric_variables[num_id].upper_bound << "]" << endl;
+    if (numeric_variables[num_id].lower_bound >
+        numeric_variables[num_id].upper_bound) {
+      numeric_variables[num_id].lower_bound = -infinity;
+      numeric_variables[num_id].upper_bound = infinity;
+    }
+  }
+}
+
+double NumericTaskProxy::get_max_single_var_lower_bound_precondition(
+    int op_id, int var_id) const {
+  double max_threshold = 0;
+  bool found = false;
+  for (int pre_id : actions[op_id].num_list) {
+    for (int cond_id : numeric_conditions_id[pre_id]) {
+      const LinearNumericCondition &lnc = numeric_conditions[cond_id];
+      if (lnc.is_strictly_greater)
+        continue;
+      int nonzero_count = 0;
+      int pre_var_id = -1;
+      double coeff = 0;
+      for (size_t n_id = 0; n_id < lnc.coefficients.size(); ++n_id) {
+        if (fabs(lnc.coefficients[n_id]) <= precision)
+          continue;
+        ++nonzero_count;
+        pre_var_id = static_cast<int>(n_id);
+        coeff = lnc.coefficients[n_id];
+      }
+      if (nonzero_count != 1 || pre_var_id != var_id || coeff <= precision)
+        continue;
+      double threshold = lnc.constant / coeff;
+      if (lnc.is_strictly_greater)
+        threshold += get_epsilon(cond_id) / coeff;
+      max_threshold = max(max_threshold, threshold);
+      found = true;
+    }
+  }
+  return found ? max_threshold : -numeric_limits<double>::infinity();
+}
+
+bool NumericTaskProxy::can_prove_non_negative_lower_bound(int var_id) const {
+  if (numeric_variables[var_id].initial_value < -precision)
+    return false;
+
+  for (size_t op_id = 0; op_id < n_actions; ++op_id) {
+    if (actions[op_id].is_assignment[var_id]) {
+      if (actions[op_id].assign_list[var_id] < -precision)
+        return false;
+    }
+
+    for (const pair<int, double> &assign_eff :
+         actions[op_id].conditional_assign_list) {
+      if (assign_eff.first == var_id && assign_eff.second < -precision)
+        return false;
+    }
+
+    for (int lhs : actions[op_id].linear_eff_lhs) {
+      if (lhs != var_id)
+        continue;
+      int linear_index = -1;
+      for (size_t i = 0; i < actions[op_id].linear_eff_lhs.size(); ++i) {
+        if (actions[op_id].linear_eff_lhs[i] == var_id) {
+          linear_index = static_cast<int>(i);
+          break;
+        }
+      }
+      if (linear_index >= 0 &&
+          actions[op_id].linear_eff_constants[linear_index] < -precision)
+        return false;
+    }
+
+    double max_decrease = 0;
+    if (actions[op_id].eff_list[var_id] < -precision)
+      max_decrease = max(max_decrease, -actions[op_id].eff_list[var_id]);
+
+    for (const pair<int, double> &cond_eff :
+         actions[op_id].conditional_eff_list) {
+      if (cond_eff.first == var_id && cond_eff.second < -precision)
+        max_decrease = max(max_decrease, -cond_eff.second);
+    }
+
+    if (max_decrease <= precision)
+      continue;
+
+    double required = get_max_single_var_lower_bound_precondition(
+        static_cast<int>(op_id), var_id);
+    if (required + precision < max_decrease)
+      return false;
+  }
+
+  return true;
+}
+
+void NumericTaskProxy::analyze_semantic_lower_bounds() {
+  for (size_t var_id = 0; var_id < n_numeric_variables; ++var_id) {
+    if (!can_prove_non_negative_lower_bound(static_cast<int>(var_id)))
+      continue;
+    numeric_variables[var_id].lower_bound =
+        max(numeric_variables[var_id].lower_bound, 0.0);
   }
 }
 

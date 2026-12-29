@@ -5,7 +5,9 @@
 #include "global_operator.h"
 #include "per_state_information.h"
 #include "../symmetries/graph_creator.h"
+#include <algorithm>
 #include <cassert>
+#include <cstring>
 
 using namespace std;
 
@@ -378,6 +380,90 @@ GlobalState StateRegistry::get_canonical_successor_state(const GlobalState &pred
 //    	cout << "State registry returns successor of " << predecessor.id << " : " << id << " (Operator =" << op.get_name() << ")" << endl;
 //    	successor.dump_fdr();
 //    }
+    return successor;
+}
+
+void StateRegistry::get_canonical_values(
+    const GlobalState &state, vector<unsigned long long> &canonical) const {
+    vector<container_int> values(g_variable_domain.size());
+    for (size_t i = 0; i < values.size(); ++i)
+        values[i] = state[i];
+    vector<ap_float> numeric_values = state.get_numeric_vars();
+    g_symmetry_graph->get_canonical_state(values, numeric_values);
+    canonical.clear();
+    // Derived facts are not permuted; they follow from the others.
+    for (size_t i = 0; i < values.size(); ++i)
+        if (g_axiom_layers[i] == -1)
+            canonical.push_back(static_cast<unsigned long long>(values[i]));
+    for (size_t i = 0; i < numeric_values.size(); ++i) {
+        if (g_numeric_var_types[i] == regular) {
+            double value = numeric_values[i] == 0 ? 0 : numeric_values[i];  // no -0
+            unsigned long long bits;
+            static_assert(sizeof(bits) == sizeof(value), "64 bits expected");
+            memcpy(&bits, &value, sizeof(bits));
+            canonical.push_back(bits);
+        }
+    }
+}
+
+static unsigned int get_checksum(const vector<unsigned long long> &canonical) {
+    unsigned long long hash = 0x9e3779b97f4a7c15ULL;
+    for (unsigned long long value : canonical) {
+        hash ^= value;
+        hash *= 0xff51afd7ed558ccdULL;
+        hash ^= hash >> 32;
+    }
+    return static_cast<unsigned int>(hash ^ (hash >> 29));
+}
+
+void StateRegistry::insert_into_orbit_table(unsigned int checksum, int id) {
+    if (10 * (orbit_table_entries + 1) > 7 * orbit_table.size()) {
+        vector<pair<unsigned int, int>> old_table;
+        old_table.swap(orbit_table);
+        orbit_table.assign(max<size_t>(1024, 2 * old_table.size()), make_pair(0u, -1));
+        orbit_table_entries = 0;
+        for (const pair<unsigned int, int> &entry : old_table)
+            if (entry.second != -1)
+                insert_into_orbit_table(entry.first, entry.second);
+    }
+    size_t mask = orbit_table.size() - 1;
+    size_t slot = checksum & mask;
+    while (orbit_table[slot].second != -1)
+        slot = (slot + 1) & mask;
+    orbit_table[slot] = make_pair(checksum, id);
+    ++orbit_table_entries;
+}
+
+void StateRegistry::start_orbit_search(const GlobalState &initial_state) {
+    vector<unsigned long long> canonical;
+    get_canonical_values(initial_state, canonical);
+    insert_into_orbit_table(get_checksum(canonical), initial_state.get_id().value);
+}
+
+GlobalState StateRegistry::get_orbit_successor_state(
+    const GlobalState &predecessor, const GlobalOperator &op) {
+    size_t old_size = size();
+    GlobalState successor = get_successor_state(predecessor, op);
+    if (size() == old_size)
+        return successor;
+    vector<unsigned long long> canonical;
+    get_canonical_values(successor, canonical);
+    unsigned int checksum = get_checksum(canonical);
+    size_t mask = orbit_table.size() - 1;
+    vector<unsigned long long> other;
+    for (size_t slot = checksum & mask; orbit_table[slot].second != -1;
+         slot = (slot + 1) & mask) {
+        if (orbit_table[slot].first != checksum)
+            continue;
+        GlobalState candidate = lookup_state(StateID(orbit_table[slot].second));
+        get_canonical_values(candidate, other);
+        if (other == canonical) {
+            registered_states.erase(successor.get_id());
+            state_data_pool.pop_back();
+            return candidate;
+        }
+    }
+    insert_into_orbit_table(checksum, successor.get_id().value);
     return successor;
 }
 

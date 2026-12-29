@@ -64,16 +64,74 @@ ostream &operator<<(ostream &os, const Domains &domains) {
                 values.push_back(value);
         }
         assert(!values.empty());
-        if (values.size() < domain.size()) {
-            os << var_sep << var << "={";
-            string value_sep = "";
-            for (int value : values) {
-                os << value_sep << value;
-                value_sep = ",";
-            }
-            os << "}";
-            var_sep = ",";
+        // if (values.size() < domain.size()) {
+        os << var_sep << var << "={";
+        string value_sep = "";
+        for (int value : values) {
+            os << value_sep << value;
+            value_sep = ",";
         }
+        os << "}";
+        var_sep = ",";
+        // }
+    }
+    return os << ">";
+}
+
+NumericDomains::NumericDomains(int number_of_numeric_variables)
+    : intervals(number_of_numeric_variables, Interval(-::INF, ::INF)) {}
+
+NumericDomains::NumericDomains(const std::vector<Interval> &intervals)
+    : intervals(intervals) {
+    assert(std::all_of(intervals.begin(), intervals.end(), [](const Interval &interval) {
+                           return interval.defined() && !interval.left_open && !interval.right_open;
+                       }));
+}
+
+void NumericDomains::set_lower_bound(int lower_bound, int var) {
+    intervals[var].left = lower_bound;
+}
+
+void NumericDomains::set_upper_bound(int upper_bound, int var) {
+    intervals[var].right = upper_bound;
+}
+
+void NumericDomains::set_interval(const Interval &interval, int var) {
+    intervals[var] = interval;
+}
+
+bool NumericDomains::intersects(const NumericDomains &other, int var) const {
+    return (other.intervals[var] && intervals[var]).defined();
+}
+
+bool NumericDomains::is_superset_of(const NumericDomains &other) const {
+    for (size_t var = 0; var < intervals.size(); ++var) {
+        if (!intervals[var].contains(other.intervals[var]))
+            return false;
+    }
+    return true;
+}
+
+bool NumericDomains::contains(ap_float value, int var) const {
+    return intervals[var].contains(value);
+}
+
+bool NumericDomains::contains(const Interval &interval, int var) const {
+    return intervals[var].contains(interval);
+}
+
+bool NumericDomains::empty(int var) const {
+    return !intervals[var].defined();
+}
+
+ostream &operator<<(ostream &os, const NumericDomains &intervals) {
+    int num_vars = intervals.intervals.size();
+    string var_sep = "";
+    os << "<";
+    for (int var = 0; var < num_vars; ++var) {
+        os << var << "=" << intervals.intervals[var];
+        if (var != num_vars - 1)
+            os << ", ";
     }
     return os << ">";
 }

@@ -9,13 +9,22 @@
 #include "../plugin.h"
 #include "../pruning_method.h"
 #include "../successor_generator.h"
+#include "../symmetries/graph_creator.h"
 #include "../utils/timer.h"
 #include "../utils/planvis.h"
 
 #include "../open_lists/open_list_factory.h"
+#include "../open_lists/tiebreaking_open_list.h"
+#include "../evaluators/g_evaluator.h"
+#include "../evaluators/sum_evaluator.h"
+#include "../evaluation_result.h"
+#include "../scalar_evaluator.h"
 
 #include <cassert>
+#include <limits>
 #include <cstdlib>
+#include <algorithm>
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -23,6 +32,97 @@
 using namespace std;
 
 namespace eager_search {
+/*
+  Open list of lazy A*: keys [f, h], ties by generation order of the states
+  (registry index). Eager A* breaks ties among equal [f, h] in insertion
+  order, which for new states is generation order; lazy A* re-inserts states
+  when they are re-evaluated, which would change that order. Each bucket is a heap of state IDs, so an open state needs a few bytes.
+  (With generation order as a third key of a tie-breaking open list, every
+  state has its own bucket, which needs almost 800 bytes.)
+*/
+class LazyAStarOpenList : public OpenList<StateOpenListEntry> {
+    map<pair<ap_float, ap_float>, vector<StateOpenListEntry>> buckets;
+    int size;
+    ScalarEvaluator *f_evaluator;
+    ScalarEvaluator *h_evaluator;
+
+    static bool generated_later(const StateOpenListEntry &a,
+                                const StateOpenListEntry &b) {
+        return a.hash() > b.hash();
+    }
+
+protected:
+    virtual void do_insertion(EvaluationContext &eval_context,
+                              const StateOpenListEntry &entry) override {
+        vector<StateOpenListEntry> &bucket = buckets[make_pair(
+            eval_context.get_heuristic_value_or_infinity(f_evaluator),
+            eval_context.get_heuristic_value_or_infinity(h_evaluator))];
+        bucket.push_back(entry);
+        push_heap(bucket.begin(), bucket.end(), generated_later);
+        ++size;
+    }
+
+public:
+    LazyAStarOpenList(ScalarEvaluator *f, ScalarEvaluator *h)
+        : OpenList<StateOpenListEntry>(false), size(0), f_evaluator(f),
+          h_evaluator(h) {}
+
+    virtual StateOpenListEntry remove_min(vector<ap_float> *key) override {
+        assert(size > 0);
+        auto it = buckets.begin();
+        if (key) {
+            assert(key->empty());
+            key->push_back(it->first.first);
+            key->push_back(it->first.second);
+        }
+        vector<StateOpenListEntry> &bucket = it->second;
+        pop_heap(bucket.begin(), bucket.end(), generated_later);
+        StateOpenListEntry result = bucket.back();
+        bucket.pop_back();
+        if (bucket.empty())
+            buckets.erase(it);
+        --size;
+        return result;
+    }
+    virtual bool empty() const override {return size == 0; }
+    virtual void clear() override {
+        buckets.clear();
+        size = 0;
+    }
+    virtual void get_involved_heuristics(set<Heuristic *> &hset) override {
+        f_evaluator->get_involved_heuristics(hset);
+        h_evaluator->get_involved_heuristics(hset);
+    }
+    virtual bool is_dead_end(EvaluationContext &eval_context) const override {
+        return is_reliable_dead_end(eval_context) ||
+               (eval_context.is_heuristic_infinite(f_evaluator) &&
+                eval_context.is_heuristic_infinite(h_evaluator));
+    }
+    virtual bool is_reliable_dead_end(
+        EvaluationContext &eval_context) const override {
+        for (ScalarEvaluator *evaluator : {f_evaluator, h_evaluator})
+            if (eval_context.is_heuristic_infinite(evaluator) &&
+                evaluator->dead_ends_are_reliable())
+                return true;
+        return false;
+    }
+};
+
+class LazyAStarOpenListFactory : public OpenListFactory {
+    ScalarEvaluator *f;
+    ScalarEvaluator *h;
+public:
+    LazyAStarOpenListFactory(ScalarEvaluator *f, ScalarEvaluator *h)
+        : f(f), h(h) {}
+    virtual unique_ptr<StateOpenList> create_state_open_list() override {
+        return unique_ptr<StateOpenList>(new LazyAStarOpenList(f, h));
+    }
+    virtual unique_ptr<EdgeOpenList> create_edge_open_list() override {
+        cerr << "lazy A* open list contains states only" << endl;
+        utils::exit_with(utils::ExitCode::UNSUPPORTED);
+    }
+};
+
 EagerSearch::EagerSearch(const Options &opts)
     : SearchEngine(opts),
       reopen_closed_nodes(opts.get<bool>("reopen_closed")),
@@ -30,8 +130,26 @@ EagerSearch::EagerSearch(const Options &opts)
       open_list(opts.get<shared_ptr<OpenListFactory>>("open")->
                 create_state_open_list()),
       f_evaluator(opts.get<ScalarEvaluator *>("f_eval", nullptr)),
+      lazy_evaluator(opts.get<Heuristic *>("lazy_evaluator", nullptr)),
+      num_lazy_reevaluations(0),
+      num_lazy_requeued(0),
       preferred_operator_heuristics(opts.get_list<Heuristic *>("preferred")),
-      pruning_method(opts.get<shared_ptr<PruningMethod>>("pruning")) {
+      pruning_method(opts.get<shared_ptr<PruningMethod>>("pruning")),
+      use_symmetry(opts.contains("symmetry") &&
+                   opts.get<GraphCreator *>("symmetry") != nullptr) {
+    if (use_symmetry) {
+        // Of a group of symmetric states, only the one reached first is kept
+        // (StateRegistry::get_orbit_successor_state). It is a state that was
+        // really reached, not a canonical one as in orbit_eager_search.cc:
+        // abstractions and dual functions are refined for reached states.
+        g_symmetry_graph = opts.get<GraphCreator *>("symmetry");
+        g_symmetry_graph->initialize(get_task_from_options(opts));
+        if (!g_symmetry_graph->has_symmetries()) {
+            cout << "No symmetries: search without them" << endl;
+            g_symmetry_graph = nullptr;
+            use_symmetry = false;
+        }
+    }
 }
 
 void EagerSearch::initialize() {
@@ -41,6 +159,13 @@ void EagerSearch::initialize() {
          << endl;
     if (use_multi_path_dependence)
         cout << "Using multi-path dependence (LM-A*)" << endl;
+    if (lazy_evaluator) {
+        cout << "States are evaluated again when they are taken from the open list" << endl;
+        if (use_multi_path_dependence) {
+            cerr << "lazy=true cannot be combined with mpd=true" << endl;
+            utils::exit_with(utils::ExitCode::INPUT_ERROR);
+        }
+    }
     assert(open_list);
     if (PLAN_VIS_LOG == latex_only) {
     	g_plan_logger->register_latex_var("x");
@@ -66,6 +191,8 @@ void EagerSearch::initialize() {
     assert(!heuristics.empty());
 
     const GlobalState &initial_state = g_initial_state();
+    if (use_symmetry)
+        g_state_registry->start_orbit_search(initial_state);
     // Note: we consider the initial state as reached by a preferred
     // operator.
     EvaluationContext eval_context(initial_state, 0, true, &statistics);
@@ -111,6 +238,9 @@ void EagerSearch::print_checkpoint_line(int g) const {
 }
 
 void EagerSearch::print_statistics() const {
+    if (lazy_evaluator)
+        cout << "Lazy re-evaluations: " << num_lazy_reevaluations
+             << ", re-queued: " << num_lazy_requeued << endl;
     statistics.print_detailed_statistics();
     search_space.print_statistics();
     pruning_method->print_statistics();
@@ -161,7 +291,9 @@ SearchStatus EagerSearch::step() {
         if ((node.get_real_g() + op->get_cost()) >= bound)
             continue;
 
-        GlobalState succ_state = g_state_registry->get_successor_state(s, *op);
+        GlobalState succ_state = use_symmetry ?
+            g_state_registry->get_orbit_successor_state(s, *op) :
+            g_state_registry->get_successor_state(s, *op);
         statistics.inc_generated();
         bool is_preferred = (preferred_ops.find(op) != preferred_ops.end());
 
@@ -295,7 +427,7 @@ pair<SearchNode, bool> EagerSearch::fetch_next_node() {
         }
         vector<ap_float> last_key_removed;
         StateID id = open_list->remove_min(
-            use_multi_path_dependence ? &last_key_removed : nullptr);
+            (use_multi_path_dependence || lazy_evaluator) ? &last_key_removed : nullptr);
         // TODO is there a way we can avoid creating the state here and then
         //      recreate it outside of this function with node.get_state()?
         //      One way would be to store GlobalState objects inside SearchNodes
@@ -306,6 +438,39 @@ pair<SearchNode, bool> EagerSearch::fetch_next_node() {
 
         if (node.is_closed())
             continue;
+
+        if (lazy_evaluator) {
+            /*
+              A* keys are [f, h]: re-evaluate with the queued h as bound;
+              if the value rose, queue the state again.
+            */
+            if (node.is_dead_end())
+                continue;
+            if (last_key_removed.size() < 2) {
+                cerr << "lazy=true needs the A* open list ([f, h] keys)" << endl;
+                utils::exit_with(utils::ExitCode::INPUT_ERROR);
+            }
+            ap_float pushed_h = last_key_removed[1];
+            ++num_lazy_reevaluations;
+            lazy_evaluator->set_evaluation_bound(pushed_h);
+            EvaluationContext eval_context(
+                node.get_state(), node.get_g(), false, &statistics);
+            bool dead = open_list->is_dead_end(eval_context);
+            lazy_evaluator->set_evaluation_bound(
+                numeric_limits<ap_float>::infinity());
+            ap_float h = dead ? EvaluationResult::INFTY :
+                eval_context.get_heuristic_value_or_infinity(lazy_evaluator);
+            if (h == EvaluationResult::INFTY) {
+                node.mark_as_dead_end();
+                statistics.inc_dead_ends();
+                continue;
+            }
+            if (h > pushed_h) {
+                ++num_lazy_requeued;
+                open_list->insert(eval_context, node.get_state_id());
+                continue;
+            }
+        }
 
         if (use_multi_path_dependence) {
             assert(last_key_removed.size() == 2);
@@ -431,6 +596,16 @@ static SearchEngine *_parse_astar(OptionParser &parser) {
     parser.add_option<ScalarEvaluator *>("eval", "evaluator for h-value");
     parser.add_option<bool>("mpd",
                             "use multi-path dependence (LM-A*)", "false");
+    parser.add_option<bool>(
+        "lazy",
+        "evaluate a state again when it is taken from the open list, and "
+        "put it back if its value has risen; needed by regular(...)",
+        "false");
+    parser.add_option<GraphCreator *>(
+        "symmetry",
+        "keep only one of several symmetric states, e.g. "
+        "symmetry_state_pruning(symmetries=goal_only)",
+        OptionParser::NONE);
 
     add_pruning_option(parser);
     SearchEngine::add_options_to_parser(parser);
@@ -439,9 +614,22 @@ static SearchEngine *_parse_astar(OptionParser &parser) {
     EagerSearch *engine = nullptr;
     if (!parser.dry_run()) {
         auto temp = search_common::create_astar_open_list_factory_and_f_eval(opts);
+        if (opts.get<bool>("lazy")) {
+            temp.first = make_shared<LazyAStarOpenListFactory>(
+                temp.second, opts.get<ScalarEvaluator *>("eval"));
+        }
         opts.set("open", temp.first);
         opts.set("f_eval", temp.second);
         opts.set("reopen_closed", true);
+        if (opts.get<bool>("lazy")) {
+            Heuristic *h = dynamic_cast<Heuristic *>(
+                opts.get<ScalarEvaluator *>("eval"));
+            if (!h) {
+                cerr << "astar(lazy=true) needs a heuristic as eval" << endl;
+                utils::exit_with(utils::ExitCode::INPUT_ERROR);
+            }
+            opts.set<Heuristic *>("lazy_evaluator", h);
+        }
         vector<Heuristic *> preferred_list;
         opts.set("preferred", preferred_list);
         engine = new EagerSearch(opts);

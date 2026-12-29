@@ -143,6 +143,17 @@ class StateRegistry {
     mutable std::set<PerStateInformationBase *> subscribers;
     StateID insert_id_or_pop_state();
 
+    /*
+      Symmetry search with reached states: for each group of symmetric states
+      only the state that was reached first is registered. Table with open
+      addressing: checksum of the canonical state, state ID (8 bytes per slot).
+    */
+    std::vector<std::pair<unsigned int, int>> orbit_table;
+    size_t orbit_table_entries = 0;
+    void get_canonical_values(const GlobalState &state,
+                              std::vector<unsigned long long> &canonical) const;
+    void insert_into_orbit_table(unsigned int checksum, int id);
+
 public:
     StateRegistry(int number_of_numeric_constants);
     ~StateRegistry();
@@ -193,6 +204,14 @@ public:
 
     void get_canonical_numeric_successor(std::vector<ap_float> &predecessor_vals, std::vector<ap_float> &metric_part, const GlobalOperator &op, PackedStateBin *buffer,
                                          PackedStateBin const *previous_buffer);
+
+    /*
+      As get_successor_state, but if a symmetric state is registered already,
+      return that one (the successor itself is not kept then).
+      Before the first call: start_orbit_search().
+    */
+    GlobalState get_orbit_successor_state(const GlobalState &predecessor, const GlobalOperator &op);
+    void start_orbit_search(const GlobalState &initial_state);
 
     GlobalState register_state(const std::vector<container_int> &values, std::vector<ap_float> &numeric_values);
 

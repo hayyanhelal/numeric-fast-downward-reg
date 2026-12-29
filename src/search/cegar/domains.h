@@ -2,6 +2,7 @@
 #define CEGAR_DOMAINS_H
 
 #include "../utils/dynamic_bitset.h"
+#include "../numeric/interval.h"
 
 #include <ostream>
 #include <vector>
@@ -40,6 +41,39 @@ public:
 };
 
 std::ostream &operator<<(std::ostream &os, const Domains &domains);
+
+class NumericDomains {
+    std::vector<Interval> intervals;
+
+public:
+    explicit NumericDomains(int number_of_numeric_variables);
+    explicit NumericDomains(const std::vector<Interval> &intervals);
+    ~NumericDomains() = default;
+
+    void set_lower_bound(int lower_bound, int var);
+    void set_upper_bound(int upper_bound, int var);
+    void set_interval(const Interval &interval, int var);
+
+    bool intersects(const NumericDomains &other, int var) const;
+    bool is_superset_of(const NumericDomains &other) const;
+    bool contains(ap_float value, int var) const;
+    bool contains(const Interval& interval, int var) const;
+
+    bool test(int var, const Interval& interval) const {
+        return (intervals[var] && interval).defined();
+    }
+
+    const Interval& get_interval(int var) const {
+        return intervals[var];
+    }
+
+    bool empty(int var) const;
+
+    friend std::ostream &operator<<(
+        std::ostream &os, const NumericDomains &intervals);
+};
+
+std::ostream &operator<<(std::ostream &os, const NumericDomains &intervals);
 }
 
 #endif

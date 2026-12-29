@@ -6,6 +6,8 @@
 #include <memory>
 #include <vector>
 
+#include "../numeric/interval.h"
+
 namespace additive_heuristic {
 class AdditiveHeuristic;
 }
@@ -24,16 +26,28 @@ enum class PickSplit {
     MAX_REFINED,
     // Compare the h^add(s_0) values of the facts.
     MIN_HADD,
-    MAX_HADD
+    MAX_HADD,
+    // Alternate between MIN_UNWANTED and MAX_UNWANTED (only choices with several
+    // possible splits count; MIN_UNWANTED first).
+    MINMAX_UNWANTED
 };
 
 
 struct Split {
     const int var_id;
     const std::vector<int> values;
+    const Interval numeric_values;
 
     Split(int var_id, std::vector<int> &&values)
-        : var_id(var_id), values(move(values)) {
+        : var_id(var_id), values(std::move(values)) {
+    }
+
+    Split(int var_id, Interval &&numeric_values)
+        : var_id(var_id), numeric_values(std::move(numeric_values)) {
+    }
+
+    bool is_numeric() const {
+        return numeric_values.defined();
     }
 };
 
@@ -44,6 +58,7 @@ class SplitSelector {
     std::unique_ptr<additive_heuristic::AdditiveHeuristic> additive_heuristic;
 
     const PickSplit pick;
+    mutable int num_choices;
 
     int get_num_unwanted_values(const AbstractState &state, const Split &split) const;
     double get_refinedness(const AbstractState &state, int var_id) const;
@@ -51,7 +66,8 @@ class SplitSelector {
     int get_min_hadd_value(int var_id, const std::vector<int> &values) const;
     int get_max_hadd_value(int var_id, const std::vector<int> &values) const;
 
-    double rate_split(const AbstractState &state, const Split &split) const;
+    double rate_split(
+        const AbstractState &state, const Split &split, PickSplit strategy) const;
 
 public:
     SplitSelector(const std::shared_ptr<AbstractTask> &task, PickSplit pick);

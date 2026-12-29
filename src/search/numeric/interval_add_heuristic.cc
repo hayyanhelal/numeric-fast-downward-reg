@@ -9,8 +9,6 @@ using namespace std;
 using namespace interval_relaxation_heuristic;
 
 namespace interval_add_heuristic {
-
-
 static Heuristic *_parse(OptionParser &parser) {
     parser.document_synopsis("Interval Numeric Additive heuristic", "");
     parser.document_language_support("action costs", "supported");
@@ -36,34 +34,43 @@ static Heuristic *_parse(OptionParser &parser) {
 }
 
 void IntervalAddHeuristic::initialize() {
-    if(DEBUG) cout << "Initializing (old-fashioned) Interval relaxed additive heuristic..." << endl;
+    if (DEBUG)
+        cout << "Initializing (old-fashioned) Interval relaxed additive heuristic..." << endl;
     IntervalRelaxationHeuristic::initialize();
 }
 
-ap_float IntervalAddHeuristic::compute_heuristic(
-		const GlobalState& global_state) {
-	State state = convert_global_state(global_state);
-	setup_exploration(state);
-//	cout << "Starting exploration from initial state s_0" << endl;
-	assert (planning_graph.size() == 1);
-//	planning_graph.front().dump();
-	relaxed_exploration();
-	ap_float total_cost = 0;
 
-	for (const auto goal: goal_propositions) {
-//		cout << "Goal Prop ID " << goal->id << " costs " << goal->cost << endl;
-		total_cost = update_cost(goal->cost, total_cost);
-	}
-	return total_cost;
+ap_float IntervalAddHeuristic::compute_heuristic(
+    const GlobalState &global_state) {
+    return compute_heuristic(convert_global_state(global_state));
 }
 
-IntervalAddHeuristic::IntervalAddHeuristic(const options::Options& options)
- : IntervalRelaxationHeuristic(options)
+ap_float IntervalAddHeuristic::compute_heuristic(const State &state) {
+    setup_exploration(state);
+//	cout << "Starting exploration from initial state s_0" << endl;
+    assert(planning_graph.size() == 1);
+//	planning_graph.front().dump();
+    relaxed_exploration();
+    ap_float total_cost = 0;
+
+    for (const auto goal: goal_propositions) {
+//		cout << "Goal Prop ID " << goal->id << " costs " << goal->cost << endl;
+        total_cost = update_cost(goal->cost, total_cost);
+    }
+    return total_cost;
+}
+
+void IntervalAddHeuristic::initialize_and_compute_heuristic_for_cegar(const State &state) {
+    initialize();
+    compute_heuristic(state);
+}
+
+IntervalAddHeuristic::IntervalAddHeuristic(const options::Options &options)
+    : IntervalRelaxationHeuristic(options)
 {}
 
 IntervalAddHeuristic::~IntervalAddHeuristic() {
 }
 
 static Plugin<Heuristic> _plugin("iihadd", _parse);
-
 }

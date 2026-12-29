@@ -1,5 +1,5 @@
+#ifdef COIN_HAS_IPCPLEX
 #include "OsiIPCpxSolverInterface.h"
-#ifdef USE_LP
 
 using namespace std;
 

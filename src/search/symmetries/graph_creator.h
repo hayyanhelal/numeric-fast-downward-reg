@@ -45,6 +45,8 @@ public:
 
     static void add_options_to_parser(OptionParser &parser);
 
+    bool has_symmetries() const { return group.get_num_generators() > 0; }
+
     SymmetryBasedSearchType get_search_type() const { return search_type; }
 
     void free_memory() { group.free_memory(); }
@@ -52,7 +54,7 @@ public:
 private:
     Group group;
 
-    int float_to_int(ap_float value) const;
+    long long float_to_int(ap_float value) const;
     bliss::Digraph* create_bliss_directed_graph(const std::shared_ptr<AbstractTask> task) const;
 };
 

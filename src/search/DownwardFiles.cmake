@@ -404,6 +404,7 @@ fast_downward_plugin(
         cegar/arc.cc
         cegar/cartesian_heuristic.cc
         cegar/domains.cc
+        cegar/operators_by_variable.cc
         cegar/refinement_hierarchy.cc
         cegar/split_selector.cc
         cegar/subtask_generators.cc
@@ -521,6 +522,30 @@ fast_downward_plugin(
   	numeric_operator_counting/h_lm_numeric.cc
   	numeric_operator_counting/lm_cut_numeric_constraints.cc
     DEPENDS LP_SOLVER
+)
+
+fast_downward_plugin(
+    NAME REGULAR_HEURISTIC
+    HELP "Regular heuristic REG, its parts and their maximum, with the space-time tradeoff"
+    SOURCES
+        regular/cegar_abstraction.cc
+        regular/regular_heuristic.cc
+        regular/regular_lp.cc
+        regular/state_equation.cc
+        regular/time_memory_budget.cc
+    DEPENDS LP_SOLVER CEGAR OPERATOR_COUNTING NUMERIC_OPERATOR_COUNTING_FAST_DOWNWARD NUMERIC_LANDMARKS_DOWNWARD
+)
+
+fast_downward_plugin(
+    NAME NUMERIC_ABSTRACTION_TASK
+    HELP "Numeric task for the numeric Cartesian abstractions"
+    SOURCES
+        numeric_pdbs/arithmetic_expression.cc
+        numeric_pdbs/causal_graph.cc
+        numeric_pdbs/numeric_condition.cc
+        numeric_pdbs/numeric_helper.cc
+        numeric_pdbs/numeric_task_proxy.cc
+    CORE_PLUGIN
 )
 
 fast_downward_plugin(

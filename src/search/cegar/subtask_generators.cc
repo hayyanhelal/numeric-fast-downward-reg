@@ -8,6 +8,8 @@
 #include "../task_tools.h"
 
 #include "../heuristics/additive_heuristic.h"
+#include "../numeric/interval_add_heuristic.h"
+#include "../numeric_pdbs/numeric_helper.h"
 
 #include "../landmarks/landmark_graph.h"
 
@@ -28,16 +30,12 @@ using namespace std;
 namespace cegar {
 class SortFactsByIncreasingHaddValues {
     // Can't store as unique_ptr since the class needs copy-constructor.
-    std::shared_ptr<additive_heuristic::AdditiveHeuristic> hadd;
-
-    int get_cost(Fact fact) {
-        return hadd->get_cost_for_cegar(fact.var, fact.value);
-    }
+    std::shared_ptr<interval_add_heuristic::IntervalAddHeuristic> hadd;
 
 public:
     explicit SortFactsByIncreasingHaddValues(
-        const std::shared_ptr<AbstractTask> &task)
-        : hadd(create_additive_heuristic(task)) {
+        const std::shared_ptr<AbstractTask> &task) :
+        hadd(create_numeric_additive_heuristic(task)) {
         TaskProxy task_proxy(*task);
         hadd->initialize_and_compute_heuristic_for_cegar(
             task_proxy.get_initial_state());
@@ -46,6 +44,10 @@ public:
     bool operator()(Fact a, Fact b) {
         return get_cost(a) < get_cost(b);
     }
+
+    int get_cost(Fact fact) {
+        return hadd->get_cost_for_cegar(fact.var, fact.value);
+    }
 };
 
 
@@ -53,8 +55,8 @@ static void remove_initial_state_facts(
     const TaskProxy &task_proxy, Facts &facts) {
     State initial_state = task_proxy.get_initial_state();
     facts.erase(remove_if(facts.begin(), facts.end(), [&](Fact fact) {
-            return initial_state[fact.var].get_value() == fact.value;
-        }), facts.end());
+                              return initial_state[fact.var].get_value() == fact.value;
+                          }), facts.end());
 }
 
 static void order_facts(
@@ -79,6 +81,11 @@ static void order_facts(
         cerr << "Invalid task order: " << static_cast<int>(fact_order) << endl;
         utils::exit_with(utils::ExitCode::INPUT_ERROR);
     }
+
+    // SortFactsByIncreasingHaddValues sorter(task);
+    // for (const auto &fact : facts) {
+    //     cout << fact << ": " << sorter.get_cost(fact) << endl;
+    // }
 }
 
 static Facts filter_and_order_facts(
@@ -109,11 +116,21 @@ GoalDecomposition::GoalDecomposition(const Options &opts)
     : fact_order(FactOrder(opts.get_enum("order"))) {
 }
 
-Facts GoalDecomposition::get_goal_facts(const TaskProxy &task_proxy) const {
+Facts GoalDecomposition::get_goal_facts(const shared_ptr<AbstractTask> &task) const {
     Facts facts;
-    for (FactProxy goal : task_proxy.get_goals()) {
+    numeric_pdb_helper::NumericTaskProxy numeric_task_proxy(task);
+    for (FactProxy goal : numeric_task_proxy.get_propositional_goals()) {
         facts.emplace_back(goal.get_variable().get_id(), goal.get_value());
+        assert(!numeric_task_proxy.is_derived_variable(goal.get_variable()));
     }
+    for (FactProxy goal : numeric_task_proxy.get_propositional_numeric_goals()) {
+        facts.emplace_back(goal.get_variable().get_id(), goal.get_value());
+        assert(numeric_task_proxy.is_derived_numeric_variable(goal.get_variable()));
+        assert(!numeric_task_proxy.is_derived_variable(goal.get_variable()));
+    }
+    cout << "Number of goals: " << facts.size() << endl;
+    assert(!facts.empty());
+    assert(set<Fact>(facts.begin(), facts.end()).size() == facts.size());
     return facts;
 }
 
@@ -121,8 +138,12 @@ SharedTasks GoalDecomposition::get_subtasks(
     const shared_ptr<AbstractTask> &task) const {
     SharedTasks subtasks;
     TaskProxy task_proxy(*task);
-    Facts goal_facts = get_goal_facts(task_proxy);
+
+    Facts goal_facts = get_goal_facts(task);
+
     filter_and_order_facts(task, fact_order, goal_facts);
+    assert(!goal_facts.empty());
+
     for (Fact goal : goal_facts) {
         shared_ptr<AbstractTask> subtask =
             make_shared<extra_tasks::ModifiedGoalsTask>(task, Facts {goal});
@@ -223,8 +244,8 @@ static PluginShared<SubtaskGenerator> _plugin_original(
     "original", _parse_original);
 static PluginShared<SubtaskGenerator> _plugin_goals(
     "goals", _parse_goals);
-static PluginShared<SubtaskGenerator> _plugin_landmarks(
-    "landmarks", _parse_landmarks);
+// static PluginShared<SubtaskGenerator> _plugin_landmarks(
+//     "landmarks", _parse_landmarks);
 
 static PluginTypePlugin<SubtaskGenerator> _type_plugin(
     "SubtaskGenerator",

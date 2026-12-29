@@ -1,0 +1,700 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,tabularx,array}
+\usepackage{enumitem}
+\usepackage{algorithm}
+\usepackage[noend]{algpseudocode}
+\usepackage{float}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[hidelinks]{hyperref}
+\setlist{itemsep=2pt,topsep=4pt,leftmargin=1.6em}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\scx}[1]{\text{\normalfont\scshape #1}}
+\newcommand{\cost}{\scx{cost}}
+\newcommand{\SpT}{[\mathrm{SpT}]}
+\newcommand{\hnp}{\hat h^{\scx{np}}_{\#}}
+\newcommand{\scxt}[1]{\text{\tiny\normalfont\scshape #1}}
+\newcommand{\hlmc}{\hat h^{\scxt{LMCut}}_{\#}}
+\newcommand{\dnp}{\overline h^{\scx{np}}_{\#}}
+\newcommand{\hceg}{h^{\scxt{CEGAR}}}
+\newcommand{\reg}{\scx{reg}}
+\newcommand{\hoc}{h^{\mathrm{OC}}}
+\newcommand{\hab}{h_{\equiv}}
+\newcommand{\hreg}{h^{\mathrm{REG}}}
+\newcommand{\eff}{\mathit{eff}}
+\newcommand{\pre}{\mathit{pre}}
+\newcommand{\cls}[1]{[#1]_{\equiv}}
+\newcommand{\nam}[1]{\mbox{\textsf{#1}}}
+\newtheorem{proposition}{Proposition}
+\algrenewcommand\algorithmicindent{1.2em}
+\algnewcommand{\Or}{\textbf{or}}
+\newcommand{\nand}{\textbf{and} }
+\definecolor{ink}{RGB}{38,70,120}
+\definecolor{soft}{RGB}{232,238,247}
+\definecolor{warm}{RGB}{176,84,30}
+
+\title{Regular heuristics with a space-time tradeoff\\[2pt]\large How our heuristics for optimal numeric planning work}
+\author{Hayyan H.~Helal}
+\date{29 December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}\noindent\sloppy
+This document explains our own heuristics: the two parts $\hceg\SpT$\,(1) and $\dnp\SpT$\,(2), our main heuristic
+\nam{REG}[1,2] that combines them in one linear program (LP), its reference versions \nam{REG}[1,3] and \nam{REG}[1,4] with one LP per
+state, and the maximum \nam{MAX}[1,2] of the two parts, which \nam{REG}[1,2] is compared with. All of them follow the same rules for spending time on LPs and
+on finer abstractions, called the space-time tradeoff (SpT). The rules are described as they are implemented on the date above.
+\end{abstract}
+
+\section{Overview}
+
+Two kinds of information are useful for estimating the cost of a plan, and each is blind to what the other one sees:
+\begin{itemize}
+\item An \textbf{abstraction} knows the \emph{order} of actions (first buy, then drive, then produce), but it cannot count far with few abstract states.
+\item \textbf{Operator counting} knows \emph{how often} actions are needed (two products need two produce actions), but not in which order.
+\end{itemize}
+The regular heuristic puts both into one LP, so that each action is paid once but can serve both arguments. Solving this LP in every state is
+expensive. \nam{REG}[1,2] therefore solves it for few states only and reuses each solution as a cheap function for all others.
+
+\begin{table}[ht]
+\centering\small
+\renewcommand{\arraystretch}{1.3}
+\begin{tabularx}{\textwidth}{@{}lYll@{}}
+\toprule
+heuristic & value of a state & LPs & section\\
+\midrule
+$\hceg\SpT$\,(1) & goal distance in an abstraction that grows during the search & none & \ref{sec:abs}\\
+$\dnp\SpT$\,(2) & maximum of dual functions of the operator-counting LP & few & \ref{sec:oc}\\
+$\hnp$\,(3) & operator-counting LP, solved for the state & one per state & \ref{sec:lp}\\
+$\hlmc$\,(4) & as (3), with the landmarks of numeric LM-cut & one per state & \ref{sec:lp}\\
+\midrule
+\textbf{\nam{REG}[1,2]} & \textbf{maximum of dual functions of the regular LP} & few & \ref{sec:reg}\\
+\nam{REG}[1,3], \nam{REG}[1,4] & regular LP, solved for the state & one per state & \ref{sec:perstate}\\
+\nam{MAX}[1,2] & maximum of the parts (1) and (2) & few & \ref{sec:max}\\
+\bottomrule
+\end{tabularx}
+\caption{The heuristics. The numbers in square brackets name the two parts that are combined. A hat stands for an LP that is solved for the state itself, a bar for dual functions. (3) and (4) serve as parts and are not new,
+apart from the choice of constraints. ``One per state'' means: per evaluated state for (3) and (4), and per state taken from the open list for
+\nam{REG}[1,3] and \nam{REG}[1,4].}
+\label{tab:overview}
+\end{table}
+
+\section{Notation}
+
+A state $S$ assigns values to propositional and numeric variables. $S_0$ is the initial state, $A$ the set of actions, $\cost(a)\ge 0$ the cost
+of $a\in A$, and $G$ the goal. A numeric condition has the form $\psi=[f(V)\ge c]$ with a linear $f$. We write $S[\psi]=f(S)-c$, so $-S[\psi]$ is
+what is \emph{missing} for $\psi$, and $\sigma(a,\psi)$ for the constant by which $a$ changes $f$. A propositional \emph{fact} is $p$.
+$h^*(S)$ is the cost of an optimal plan from $S$; a heuristic $h$ is \emph{admissible} if $h(S)\le h^*(S)$ for all $S$.
+
+An \emph{abstraction} $\equiv$ groups the states into finitely many abstract states $Q_\equiv$. $\cls S\in Q_\equiv$ is the abstract state of $S$, $Q_g\subseteq Q_\equiv$ are the
+abstract goal states, and $\Delta_\equiv$ is the set of abstract transitions $\delta=(q,a,q')$. $\hab(S)$ is the cost of a cheapest path from $\cls S$ to $Q_g$.
+Our abstractions are \emph{Cartesian}: an abstract state is a product of value sets, one for each variable. They are built by counterexample-guided refinement (CEGAR):
+execute an optimal abstract plan in the real task, find the first point where it fails, and split the abstract state there.
+
+$T$ and $M$ are the limits for time and memory, for example $1800$\,s and $8$\,GB.
+
+\section{The two linear programs}
+\label{sec:lp}
+
+\subsection{Operator counting}
+\label{sec:oclp}
+$\#[a]\ge 0$ counts how often $a$ occurs. The LP minimises $\sum_a \#[a]\,\cost(a)$ subject to constraints that every plan fulfils:
+\begin{align}
+\textstyle\sum_{a\in A}\sigma(a,\psi)\,\#[a] &\;\ge\; -S[\psi] && \text{for every numeric goal condition }\psi,\label{eq:num}\\
+\textstyle\sum_{a \text{ adds } p}\#[a]-\sum_{a \text{ removes } p}\#[a] &\;\ge\; [p\in G]-[p\in S] && \text{for every fact } p.\label{eq:fact}
+\end{align}
+Constraint~\eqref{eq:num} is the numeric state equation \cite{piacentini}. It says that the actions must provide what is missing. Constraint~\eqref{eq:fact} is the state
+equation for facts \cite{vandenbriel}. It is the only one that has a value above $0$ if all goals are propositional. Details of the implementation:
+\begin{itemize}
+\item \eqref{eq:num} is also used for the known lower and upper bounds of the numeric variables, which hold in the last state of a plan as well.
+Conditions with variables that are changed by anything else than adding a constant are left out.
+\item In \eqref{eq:fact}, an action counts as adding $p$ if it \emph{can} add it, but as removing $p$ only if it \emph{certainly} removes it. So the left-hand side is
+never too small, and the constraint holds for every plan.
+\item If a goal is a derived fact, the conditions that all of its axioms have in common are used as goals too.
+\end{itemize}
+The value of this LP is $\hnp$\,(3). $\hlmc$\,(4) adds the constraints $\sum_{a\in L} w_a\,\#[a]\ge 1$ for the landmarks $L$ that numeric LM-cut finds for $S$
+\cite{kuroiwa}. They have to be computed again for every state.
+
+\emph{What the LP does not see:} numeric preconditions, and the order of the actions.
+
+\subsection{The regular LP}
+\label{sec:reglp}
+The regular heuristic adds the abstraction as a \emph{flow}. $\#[\delta]\ge 0$ says how often the transition $\delta$ is used, and $\#[q]\ge 0$ for $q\in Q_g$ how much of the flow ends in $q$:
+\begin{align}
+\textstyle\sum_{\delta \text{ leaves } q}\#[\delta]-\sum_{\delta\text{ enters } q}\#[\delta]+\#[q] &\;=\; [\,q=\cls S\,] && \text{for every } q\in Q_\equiv,\label{eq:flow}\\
+\#[a] &\;=\;\textstyle\sum_{\delta=(q,a,q')}\#[\delta] && \text{for every } a\in A,\label{eq:link}
+\end{align}
+together with \eqref{eq:num} and \eqref{eq:fact}, where $\#[q]=0$ for $q\notin Q_g$. A real plan is a path through the abstraction from $\cls S$ to a goal state,
+so it fulfils all constraints, and the value $\reg(S)$ is admissible. It is at least as high as each part alone, because each part is the same LP with fewer constraints.
+Equation~\eqref{eq:link} is where the two parts meet: an action is paid once, in $\#[a]$, and must be explained by both.
+
+\subsection{A small example}
+\label{sec:example}
+A small \emph{production} task: a truck supplies a factory with raw material from a market. It is empty and at the market in $S_0$, and holds one unit at most.
+\emph{Buy} loads one unit at the market, \emph{produce} uses the loaded unit at the factory and adds $1$ to the number $x$ of products, and \emph{drive} moves the truck between the two places. \emph{Buy} and
+\emph{produce} cost $1$, \emph{drive} costs $2$. The goal is $x\ge 2$. The optimal plan is buy, drive, produce, drive, buy, drive, produce with cost $10$. The abstraction distinguishes the place, whether the truck is
+loaded, and whether the goal $x\ge2$ is reached (Figure~\ref{fig:example}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>={Stealth[length=5pt]},
+  q/.style={draw=ink,fill=soft,rounded corners=3pt,minimum width=2.1cm,minimum height=1.0cm,align=center,font=\small},
+  w/.style={font=\small,text=warm},l/.style={font=\footnotesize}]
+\node[q](a) at (0,0){market\\empty};
+\node[q](b) at (3.7,0){market\\loaded};
+\node[q](c) at (7.4,0){factory\\loaded};
+\node[q](d) at (11.1,0){factory\\empty};
+\node[q,double,minimum width=5.2cm](g) at (7.4,-2.3){$x\ge2$\\(four abstract goal states)};
+\draw[->,semithick](a)--node[above,l]{buy}(b);
+\draw[->,semithick]([yshift=4pt]b.east)--node[above,l]{drive}([yshift=4pt]c.west);
+\draw[->,semithick]([yshift=-4pt]c.west)--node[below,l]{drive}([yshift=-4pt]b.east);
+\draw[->,semithick](c)--node[above,l]{produce}(d);
+\draw[->,semithick](c)--node[right,l]{produce}(g);
+\draw[<->,semithick](d.north)--++(0,.95)-|node[pos=.25,above,l]{drive}(a.north);
+\node[w,anchor=south] at (b.north){$\lambda[q]=-3$};
+\node[w,anchor=south] at (c.north){$\lambda[q]=-5$};
+\node[w,anchor=north] at (a.south){$\lambda[q]=-2$};
+\node[w,anchor=north] at (d.south){$\lambda[q]=0$};
+\end{tikzpicture}
+\caption{Abstraction of the production example. The four states above have $x<2$. The four goal states differ in place and load as well and are drawn as one. The weights $\lambda$ belong to the dual function of Section~\ref{sec:dual}; the goal states have the same weights as the states above.}
+\label{fig:example}
+\end{figure}
+
+\begin{center}\small
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+state & $\hab$ & $\hnp$ & maximum & regular LP & one dual function & $h^*$\\
+\midrule
+market, empty, $x=0$ ($S_0$) & 4 & 4 & 4 & \textbf{10} & \textbf{10} & 10\\
+market, loaded, $x=0$ & 3 & 3 & 3 & 9 & 9 & 9\\
+factory, loaded, $x=0$ & 1 & 3 & 3 & 7 & 7 & 7\\
+factory, empty, $x=1$ & 6 & 2 & 6 & 6 & 6 & 6\\
+market, empty, $x=1$ & 4 & 2 & 4 & 4 & 4 & 4\\
+\bottomrule
+\end{tabular}
+\end{center}
+At $S_0$, the abstraction sees one round: buy, drive, produce ($4$). It does not know that one product is not enough. Counting sees that two products need two \emph{produce} and two \emph{buy} actions ($4$), but no driving. Their maximum stays $4$.
+The regular LP needs two \emph{produce} actions \emph{and} a path through the abstraction that contains them. Such a path has to return to the market in between, so the LP finds $10$. This is even more than the \emph{sum} of the two parts.
+
+\section{Dual functions: one LP for many states}
+\label{sec:dual}
+
+\subsection{From an LP to a function}
+In both LPs, the state $S$ appears only on the \emph{right-hand side}. The constraints of the dual LP do not contain the right-hand side. A solution of the dual
+LP for \emph{one} state therefore stays feasible for \emph{all} states. It consists of weights $\lambda[\psi]\ge0$, $\lambda[p]\ge0$ and $\lambda[q]$ with
+\begin{align}
+\textstyle\sum_{\psi}\lambda[\psi]\,\sigma(a,\psi)+\sum_{p}\lambda[p]\,\sigma(a,p)+\lambda[q]-\lambda[q']&\;\le\;\cost(a)&&\text{for all }(q,a,q')\in\Delta_\equiv,\label{eq:dual}\\
+\lambda[q]&\;\le\; 0 &&\text{for all } q\in Q_g,\notag
+\end{align}
+where $\sigma(a,p)\in\{1,0,-1\}$ is the coefficient of $\#[a]$ in \eqref{eq:fact}. The \emph{dual function} of $\lambda$ is
+\begin{equation}
+h^{\lambda}(S)\;=\;\sum_{\psi}\lambda[\psi]\cdot(-S[\psi])\;+\;\sum_{p}\lambda[p]\,\bigl([p\in G]-[p\in S]\bigr)\;+\;\lambda\bigl[\cls S\bigr].
+\label{eq:hlambda}
+\end{equation}
+
+\begin{proposition}
+$h^\lambda(S)\le\reg(S)\le h^*(S)$ for every state $S$ and every feasible $\lambda$. If $\lambda$ is an optimal dual solution for $S_1$, then $h^\lambda(S_1)=\reg(S_1)$.
+\end{proposition}
+\begin{proof}
+$h^\lambda(S)$ is the objective value of the dual LP for $S$ at the feasible point $\lambda$. Weak duality gives the first claim, strong duality the second.
+\end{proof}
+
+So one LP yields an admissible heuristic for all states that is exact (equal to the LP) at the state it was solved for, and evaluating it is a sum instead of an LP. For several states, several functions are
+kept, and the value is their maximum. In classical planning, such functions are known as potential heuristics \cite{pommerening}, and collecting them during the search is close to online
+cost partitioning \cite{seipp}.
+
+\emph{In the example}, $\lambda[\psi]=6$ for the goal $x\ge2$: each missing product is worth a whole round of buy, produce and two drives. The weights of Figure~\ref{fig:example} correct this for the position in the round. At $S_0$, the drive back
+after the last product is not needed, so $h^\lambda(S_0)=6\cdot2-2=10$. This one function is exact for all states with $x<2$ here. Inequality~\eqref{eq:dual} makes sure that no action is paid twice, which is why the two parts may be added.
+
+\subsection{Completing a dual function}
+\label{sec:complete}
+The LP maximises the value of one state only. The weights $\lambda[q]$ of abstract states that do not matter for it can be lower than necessary. We raise them without another LP: for fixed
+$\lambda[\psi]$ and $\lambda[p]$, every action has the reduced cost
+\[
+c^\lambda(a)=\cost(a)-\sum_\psi\lambda[\psi]\,\sigma(a,\psi)-\sum_p\lambda[p]\,\sigma(a,p),
+\]
+and the largest feasible $\lambda[q]$ is the cost of a cheapest path from $q$ to a goal state with the costs $c^\lambda$. Reduced costs can be negative, but a cheapest path always exists because the original weights are feasible.
+They also serve as potentials for Dijkstra's algorithm, so the completion takes almost no time. The values of all states can only increase.
+
+If all $\lambda[\psi]$ and $\lambda[p]$ are $0$, the completed function is exactly the goal distance $\hab$. This function is always kept.
+
+\subsection{Refining the abstraction}
+\label{sec:refine}
+If an abstract state is split, both halves inherit its weight. Inequality~\eqref{eq:dual} still holds, because every new transition comes from an old one with the same weights. So \textbf{all
+earlier dual functions stay admissible}. Afterwards they are completed again, which can raise their values without an LP.
+
+\section{The space-time tradeoff (SpT)}
+\label{sec:spt}
+
+\subsection{Idea}
+A$^*$ stops for one of two reasons: the time is over, or the memory is full. If the memory fills up first, the remaining time is lost. It would have been better to spend it on a more accurate heuristic,
+because a more accurate heuristic stores fewer states. SpT \textbf{sells time for memory}: LPs and refinements are allowed as long as the search is ahead of schedule, meaning that a smaller share of the time than of
+the memory has been used.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[x=7.2cm,y=4cm,>={Stealth[length=5pt]}]
+\fill[soft](0,0)--(1,1)--(1,0)--cycle;
+\draw[->](0,0)--(1.07,0) node[below left=3pt and -6pt,font=\small]{share of the memory $m$};
+\draw[->](0,0)--(0,1.1) node[above right,font=\small]{share of the time $t/T$};
+\draw[dashed](0,0)--(1,1);
+\draw[ink,very thick](0,0)--(.12,.03)--(.12,.12)--(.3,.17)--(.3,.3)--(.52,.36)--(.52,.52)--(.78,.6)--(.78,.78)--(1,.86);
+\node[font=\footnotesize,text=ink,align=center] at (.74,.2){ahead of schedule:\\LPs and refinements\\allowed};
+\node[font=\footnotesize,align=center] at (.27,.75){behind schedule:\\only the search};
+\draw[<-,warm,semithick](.535,.44)--(.64,.44) node[right,font=\footnotesize,text=warm]{LP};
+\end{tikzpicture}
+\caption{The basic rule. The search moves to the right, LPs and refinements move up. They are allowed below the diagonal. (Schematic; the exceptions of Section~\ref{sec:howmuch} are not shown.)}
+\label{fig:spt}
+\end{figure}
+
+\subsection{For which states? Re-evaluation in A$^*$}
+\label{sec:lazy}
+A new state gets the value of the functions that exist at this time, which is cheap. Later, A$^*$ takes it from the open list with the stored value $v$. Only then the heuristic is asked again, and only then time may be sold. If
+the new value is higher than $v$, the state goes back into the open list instead of being expanded. This has two advantages:
+\begin{itemize}
+\item States that are never taken from the open list never cost an LP.
+\item Values that were computed early, with few functions, are corrected before they cause an expansion.
+\end{itemize}
+In the following, an LP or refinement for such a state is \textbf{useful} if it raises its value above $v$. If all costs are integers, values are rounded up first.
+
+\subsection{How much time?}
+\label{sec:howmuch}
+Let $t$ be the time so far, $m$ the share of the memory used by the search (Section~\ref{sec:memory}), $U$ the time used so far by all LPs and refinements, $U_i$ the time used by the part $i$ of the heuristic, and $\rho$ its
+guaranteed share. The part $i$ may use
+\begin{equation}
+B_i=\max\Bigl\{\;\underbrace{T\cdot m-t}_{\text{ahead of schedule}}\;,\;\;\underbrace{\rho\,t-U_i}_{\text{guaranteed share}}\;,\;\;
+\underbrace{\min\{\,t-2U+\log_2 T,\;0.1\,T-U\,\}}_{\text{only for the states number }1,2,4,8,\dots}\Bigr\}
+\label{eq:budget}
+\end{equation}
+seconds at this moment.
+\begin{enumerate}
+\item \textbf{Ahead of schedule.} The basic rule of Figure~\ref{fig:spt}: $B_i>0$ iff $t/T<m$.
+\item \textbf{Guaranteed share.} Together, the parts may always use 10\,\% of the time so far. Without this, a search in which time and memory run out together would get almost no LPs. A heuristic with two
+parts gives each of them $\rho=5\,\%$.
+\item \textbf{Early states.} At the start, both shares are close to $0$ and say little, but good functions are most valuable then. So for the states number $1,2,4,8,\dots$ taken from the open list, LPs and refinements may use half of the time so far plus
+$\log_2 T$ seconds (11\,s for $T=1800$\,s), but at most 10\,\% of the limit in total.
+\end{enumerate}
+An LP is started only if the last LP of the same part took less than $B_i$. It is stopped after $B_i$ seconds. After a stopped LP, twice its time is assumed for the next one.
+
+\subsection{When LPs do not help: waiting}
+\label{sec:wait}
+On some tasks the LPs raise no values. Then equation~\eqref{eq:budget} would allow more and more of them, only because the memory fills up. Each part therefore has a waiting factor $w$, at first $1$.
+\begin{itemize}
+\item After a \emph{useless} LP, $w$ is doubled; after a \emph{useful} one, it is halved (at least $1$).
+\item If an LP took the share $x$ of the time limit, the next one has to wait until the search has used a further share $\min\{w\cdot x,\;(1-m)/2\}$ of the \emph{memory}.
+\end{itemize}
+The wait is measured in memory because memory is what is about to run out. The second term makes sure that at least one more attempt follows before the search ends. The states number $1,2,4,\dots$ do not wait as long as the part has used less than
+$\log_2 T$ seconds for its LPs and refinements.
+
+\subsection{When to refine}
+\label{sec:whenrefine}
+A useless LP can mean two things: the functions already reach the value of the LP, or the LP itself is too weak. In both cases only a \emph{stronger} LP helps, that is, a finer abstraction. The abstraction starts with 500 states. A refinement
+\textbf{doubles} it, for the current state $S$:
+\begin{itemize}
+\item The first split is made at the first flaw of the path that carries the largest flow in the last LP solution. The other splits are made at flaws of optimal abstract plans from $\cls S$. $\hceg\SpT$\,(1) and \nam{MAX}[1,2] have no flow, so they use only the second kind.
+\item After a \emph{useless} refinement, twice as many states without success are needed before the next one, after a \emph{useful} one half as many (at least $1$).
+\end{itemize}
+A refinement cannot be interrupted. It is therefore started only if all of the following hold:
+\begin{itemize}
+\item Its expected time is within $B_i$. We expect the time of the last refinement multiplied by $2$, or by the factor between the last two refinements if this is larger.
+\item Its expected time is not longer than the whole run so far.
+\item The next step is expected to need at most 10\,\% of the memory limit, and it fits into the memory that is still free.
+\end{itemize}
+
+\subsection{Which memory counts?}
+\label{sec:memory}
+$m$ is the memory of the \emph{search}, divided by what is available to it. The memory of the LPs, abstractions and dual functions is subtracted on both sides. If it counted as used, a large LP would raise $m$, which would allow more LP time, and so on.
+If the regular LP no longer fits into the free memory, it is deleted, and the search gets its memory. The dual functions are kept.
+
+\section{The parts}
+
+\subsection{\texorpdfstring{$\hceg\SpT$}{CEGAR with SpT} (1): an abstraction that grows with the search}
+\label{sec:abs}
+The value of $S$ is the goal distance $\hab(S)$, a table lookup. There is no LP. Before the search, CEGAR builds an abstraction with at most 500 states in at most 60\,s. During the search it is refined by the rules of Section~\ref{sec:whenrefine}, with $\rho=10\,\%$.
+
+\begin{algorithm}[H]
+\caption{$\hceg\SpT$\,(1)}
+\begin{algorithmic}[1]
+\Function{NewState}{$S$} \Return $\hab(S)$ \EndFunction
+\Function{FromOpenList}{$S$, stored value $v$}
+  \If{$\hab(S)>v$} \Return $\hab(S)$ \Comment{raised by an earlier refinement}\EndIf
+  \If{a refinement is allowed (Section~\ref{sec:whenrefine}) \nand it is its turn}
+    \State double the abstraction for $S$; compute all goal distances again
+    \State adapt the number of states until the next refinement
+  \EndIf
+  \State \Return $\max\{v,\hab(S)\}$ \Comment{equal to $v$: $S$ is expanded}
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\noindent The difference to a Cartesian abstraction that is built before the search is \emph{where} it is fine: around the states whose values were too low, not only along plans from $S_0$. Related work:
+\begin{itemize}
+\item \emph{Refinement during the search} is known from classical planning, where a fixed share of the time is used for it \cite{eifler}. In numeric planning, pattern databases have been extended during the search for states that they do not cover yet, with a limit on the number of abstract states \cite{fritzsche}.
+\item \emph{Cartesian abstractions for numeric planning} have been built by CEGAR before the search \cite{schindler}.
+\item \emph{The rule for the time} (Section~\ref{sec:spt}), which compares the used share of the time with the used share of the memory, was not found in any of the publications on numeric planning that we looked at, nor was the refinement of numeric Cartesian abstractions during the search.
+\end{itemize}
+
+\subsection{\texorpdfstring{$\dnp\SpT$}{Dual operator counting with SpT} (2): dual functions of operator counting}
+\label{sec:oc}
+The bar stands for dual functions. The heuristic uses the LP of Section~\ref{sec:oclp} without an abstraction, so a dual function has only the weights $\lambda[\psi]$ and $\lambda[p]$. The first LP is solved for $S_0$, and $\rho=10\,\%$.
+
+\begin{algorithm}[H]
+\caption{$\dnp\SpT$\,(2), with the set $F$ of dual functions}
+\begin{algorithmic}[1]
+\Function{NewState}{$S$} \Return $\max_{\lambda\in F}h^\lambda(S)$ \EndFunction
+\Function{FromOpenList}{$S$, stored value $v$}
+  \If{$\max_{\lambda\in F}h^\lambda(S)>v$} \Return this value \EndIf
+  \If{an LP is allowed (Section~\ref{sec:howmuch}) \nand the wait is over (Section~\ref{sec:wait})}
+    \State solve the LP for $S$; let $\lambda$ be its dual solution
+    \State add $\lambda$ to $F$ if it raises the value of $S$, otherwise forget it
+    \State adapt the waiting factor $w$
+  \EndIf
+  \State \Return $\max\{v,\max_{\lambda\in F}h^\lambda(S)\}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\noindent Compared with $\hnp$\,(3), which solves the LP for every state, (2) is never more accurate at a single state, but it needs far fewer LPs. Often a few functions are enough to come close to it.
+
+\paragraph{Related work.} The numeric planner PlanForge \cite{planforge} also offers potential functions for numeric and propositional variables, and can add new ones during the search. This is the closest work to (2) that we know of. There, the number of LPs is limited by fixed numbers, not by time and memory. We know it from
+its documentation and source code; we have not found a publication about this part.
+
+\section{\nam{REG}[1,2]: the regular heuristic with dual functions}
+\label{sec:reg}
+
+This is our main heuristic. It combines both parts in the regular LP of Section~\ref{sec:reglp} and uses its dual functions instead of an LP per state. It keeps two sets of functions:
+\begin{itemize}
+\item $F_{\mathrm{OC}}$: dual functions of the LP \emph{without} the abstraction. They are cheap to get.
+\item $F_{\mathrm{REG}}$: dual functions of the \emph{regular} LP, completed as in Section~\ref{sec:complete}. One of them is always the goal distance $\hab$.
+\end{itemize}
+The value of a state is the maximum over both sets. New states get this value directly. For a state from the open list, the heuristic tries three steps, from cheap to expensive, and stops as soon as the value rises (Figure~\ref{fig:reg}, Algorithm~\ref{alg:reg}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>={Stealth[length=5pt]},font=\small,
+ b/.style={draw=ink,fill=soft,rounded corners=3pt,align=center,minimum height=1.15cm,text width=2.75cm},
+ e/.style={draw,rounded corners=3pt,align=center,minimum height=.95cm,text width=2.75cm}]
+\node[b](f)at(0,0){existing functions\\$F_{\mathrm{OC}}\cup F_{\mathrm{REG}}$};
+\node[b](o)at(3.95,0){\textbf{1.} LP without abstraction};
+\node[b](r)at(7.9,0){\textbf{2.} regular LP};
+\node[b](d)at(11.85,0){\textbf{3.} double the abstraction, LP again};
+\node[e](up)at(4.0,-2.35){back to the open list with the higher value};
+\node[e](ex)at(11.85,-2.35){expand $S$};
+\foreach \x/\y in {f/o,o/r,r/d} \draw[->,semithick](\x)--node[above,font=\footnotesize]{no}(\y);
+\draw[->,semithick](d)--node[right,font=\footnotesize]{no}(ex);
+\draw[->,semithick,warm](f.south)|-(up.west);
+\draw[->,semithick,warm](o.south)--(up.north);
+\draw[->,semithick,warm](r.south)|-(up.east);
+\draw[semithick,warm]([xshift=-30pt]d.south)|-(7.9,-1.25);
+\node[left,font=\footnotesize]at(-1.55,0){$S,\,v$};
+\draw[->,semithick](-1.6,0)--(f.west);
+\end{tikzpicture}
+\caption{\nam{REG}[1,2] for a state $S$ taken from the open list with the value $v$. Coloured arrows: the value rose above $v$. ``No'' also means that a step is not allowed or has to wait at the moment.}
+\label{fig:reg}
+\end{figure}
+
+\begin{algorithm}[!ht]
+\caption{\nam{REG}[1,2] for a state from the open list}
+\label{alg:reg}
+\begin{algorithmic}[1]
+\Function{FromOpenList}{$S$, stored value $v$}
+  \State $h\gets\max\{h^\lambda(S)\mid\lambda\in F_{\mathrm{OC}}\cup F_{\mathrm{REG}}\}$
+  \If{$h>v$} \Return $h$ \EndIf
+  \If{an LP without abstraction is allowed ($\rho=5\,\%$) \nand its wait is over}
+     \State \textit{step 1:} solve it for $S$; keep its function in $F_{\mathrm{OC}}$ if it raises $h$; adapt its $w$
+     \If{$h>v$} \Return $h$ \EndIf
+  \EndIf
+  \If{a regular LP is allowed ($\rho=5\,\%$, together with step 3) \nand its wait is over}
+     \State \textit{step 2:} solve it for $S$; complete its function; keep it in $F_{\mathrm{REG}}$ if it raises $h$
+     \If{$h>v$} adapt $w$ (useful); \Return $h$ \EndIf
+     \If{the LP was not stopped \nand a refinement is allowed \nand it is its turn}
+        \State \textit{step 3:} double the abstraction for $S$; complete all functions in $F_{\mathrm{REG}}$ again
+        \If{still $h\le v$ \nand time is left} solve the new regular LP; update $h$ \EndIf
+        \State adapt the number of states until the next refinement
+     \EndIf
+     \State adapt $w$ (useful iff $h>v$)
+  \EndIf
+  \State \Return $\max\{v,h\}$
+\EndFunction
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Why step 1 at all?} The regular LP contains the constraints of the smaller one, so it is never weaker. But it has a variable for every abstract transition and is much slower. If counting alone can raise the value, step 1 finds this out cheaply.
+
+\paragraph{How it relates to its parts.} With the same abstraction and the same LPs, the value is never below either part, because $\hab\in F_{\mathrm{REG}}$ and $F_{\mathrm{OC}}$ are in the maximum. It can be higher than both, as in the example of
+Section~\ref{sec:example}. In separate runs this does not hold for every state: the parts spend their time differently and can end up with other LPs or a larger abstraction.
+
+\paragraph{How it relates to the regular LP.} Every function is at most $\reg(S)$ for the current abstraction, and equal to it at the state it was computed for. \nam{REG}[1,3] shows what would be reached with one LP per state.
+
+\paragraph{Related work.} From July to October 2026, the source code of PlanForge \cite{planforge} contained a heuristic that optimises one potential function and one abstraction (a domain abstraction) in a joint LP. This is the same idea as one dual function of the regular LP. It was solved once, for $S_0$, and with a fixed abstraction; it was removed on
+21 October 2026, and we have not found a publication about it. \nam{REG}[1,2] differs in what happens during the search: LPs for further states, an abstraction that is refined while its functions are kept, and the space-time tradeoff that decides about both.
+
+\paragraph{Large tasks.} The LPs are built only if their data is expected to fit into the memory (about $2$\,KB per action, at most 2.5\,GB). Otherwise, \nam{REG}[1,2] and \nam{MAX}[1,2] use only $\hab$ and keep refining it, and $\dnp\SpT$\,(2) returns $0$. The largest task that we tested with LPs has 810\,000 actions.
+
+\section{\nam{REG}[1,3] and \nam{REG}[1,4]: one LP per state}
+\label{sec:perstate}
+These are the regular heuristic itself, without dual functions. They show how accurate the combination would be if time played no role.
+\begin{itemize}
+\item A new state gets the value $0$. If it is taken from the open list, the regular LP is solved for it. If this raises its value, it goes back into the open list. The number of LPs is not limited, and a value is never used for another state.
+\item If the LP does not raise the value, the abstraction may be doubled for this state, and the LP is solved again. The rules are those of Section~\ref{sec:whenrefine}, with $\rho=10\,\%$ for the refinements, including the LP after each of them. So SpT limits only the refinements here.
+\item \nam{REG}[1,3] uses the constraints of $\hnp$\,(3). \nam{REG}[1,4] adds the landmarks of $\hlmc$\,(4), computed for each state. Landmarks hold for one state only. This is why there is no version of [1,4] with dual functions.
+\end{itemize}
+
+\section{\nam{MAX}[1,2]: the maximum of the parts}
+\label{sec:max}
+\nam{MAX}[1,2] takes the higher value of its two parts (1) and (2) at every state, in \emph{one} search. It is the fair opponent of \nam{REG}[1,2]: both have the same information, the same rules and the same limits. The only difference is whether the parts are combined in one LP.
+For a state from the open list, it tries the steps ``LP without abstraction'' and ``double the abstraction'' one after the other, with $\rho=5\,\%$ each.
+
+\section{Summary}
+
+\begin{table}[H]
+\centering\small
+\renewcommand{\arraystretch}{1.3}
+\begin{tabularx}{\textwidth}{@{}lcccY@{}}
+\toprule
+ & abstraction & LP & dual functions & what SpT decides\\
+\midrule
+$\hceg\SpT$\,(1) & grows & -- & -- & when to refine\\
+$\dnp\SpT$\,(2) & -- & OC & yes & when to solve an LP\\
+\nam{MAX}[1,2] & grows & OC & yes & both, separately\\
+\textbf{\nam{REG}[1,2]} & grows & OC and regular & yes & both\\
+\nam{REG}[1,3], [1,4] & grows & regular, per state & no & when to refine\\
+\bottomrule
+\end{tabularx}
+\caption{The heuristics side by side. OC: operator-counting LP.}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\textwidth}{@{}lY@{}}
+\toprule
+value & meaning\\
+\midrule
+500 states, 60\,s & first abstraction: largest size and longest time\\
+10\,\% & guaranteed share of the time for LPs and refinements; also the limit for the early ones and for the memory of the next, doubled step\\
+$\log_2 T$ seconds & extra time for the first LPs\\
+factor 2 & growth of the abstraction; change of the waiting factor and of the distance between refinements\\
+\bottomrule
+\end{tabularx}
+\caption{The fixed values of the rules for abstractions, LPs and refinements. They are the same for every domain and every setting that uses them.}
+\end{table}
+
+
+\clearpage
+\section{Results}
+\label{sec:results}
+
+\paragraph{Setting.} Every task had 30 minutes and 8\,GB of memory, on one core. Table~\ref{tab:all} compares all heuristics under the same conditions: the same tasks, the same computers, and the same kind of search. The benchmark set has 23 domains with 20 tasks each. No two heuristics found plans of different cost for the same task.
+Domain abstractions ($h^{\scxt{DA}}$, \cite{fritzscheda}), pattern databases ($h^{\scxt{PDB}}$, \cite{fritzsche}), LM-cut ($h^{\scxt{LMCut}}$, \cite{kuroiwa}) and CEGAR before the search (``offline'', \cite{schindler}) use the
+settings that solved the most tasks in the papers; $h^{\mathrm{rmax}}$ is the heuristic of \cite{scala}.
+
+\paragraph{Search.} All heuristics are used in A$^*$, so every plan that is found with an admissible heuristic is optimal. All runs use \emph{symmetry pruning} \cite{shleyfman}: if two states differ only by a symmetry of the task, for example by exchanging two trucks of the same kind, only one of them is expanded.
+
+The results of \cite{fritzsche,kuroiwa,schindler} were obtained without symmetry pruning. Our numbers for the heuristics from the literature can therefore be slightly higher than the published ones.
+
+\paragraph{What symmetry pruning changes for \nam{REG}[1,2] (Table~\ref{tab:sym}).} We also ran \nam{REG}[1,2] without symmetry pruning, with the same limits. No task is lost with pruning, and 14 tasks in six domains are solved only because of it. The largest effect is in onlycraft, delivery and petri-net.
+In the other domains, it changes little: there are few symmetries, or the tasks are solved anyway.
+
+\begin{table}[H]
+\centering\footnotesize
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{solved} & \multicolumn{2}{c}{with / without}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+domain & without & with & expansions & time\\
+\midrule
+delivery & 3 & \textbf{6} & 0.04 & 0.30\\
+mprime & 14 & \textbf{15} & 0.92 & 1.25\\
+onlycraft & 3 & \textbf{7} & 0.07 & 0.31\\
+petri-net & 11 & \textbf{14} & 0.28 & 0.47\\
+production & 16 & \textbf{18} & 0.66 & 0.94\\
+settlers & 0 & \textbf{1} & -- & --\\
+minecraft (2 domains) & 39 & \textbf{40} & -- & --\\
+15 other domains & 139 & 139 & 0.93 & 1.12\\
+\midrule
+all & 225 & \textbf{240} & 0.77 & 1.01\\
+\bottomrule
+\end{tabular}
+\caption{\nam{REG}[1,2] with and without symmetry pruning. Expansions and time: geometric means over the tasks that both solve; below 1 means that pruning helps. The two Minecraft domains do not count for these means, because between the two runs we also changed for which large tasks the LPs are built. So the difference there does not come from pruning alone.}
+\label{tab:sym}
+\end{table}
+
+\paragraph{All heuristics (Table~\ref{tab:all}).} \nam{REG}[1,2] solves the most tasks. It solves every task that (1), (2), (3), \nam{MAX}[1,2], \nam{REG}[1,3] or \nam{REG}[1,4] solves. The strongest competitor is $\hlmc$: its landmarks
+give information that \nam{REG}[1,2] does not use, and it solves more tasks in sailing, sugar, rover, zenotravel and petri-net.
+
+\paragraph{Time scores (Table~\ref{tab:time}).} \nam{REG}[1,2] has the highest sum here as well, but its lead is smaller. On many easy tasks it is slower than the simpler heuristics, because it spends time on LPs and refinements
+at the start. The score of $h^{\scxt{DA}}$ is low because its best setting builds abstractions for up to 700\,s before the search; $h^{\scxt{CEGAR}}$ (offline) may use up to 900\,s for this.
+
+\paragraph{IPC 2026 and IPC 2023 (Tables~\ref{tab:ipc26} and~\ref{tab:ipc23}).} These two tables put our runs next to the published results of the competitions. This is only a rough comparison:
+the published runs used other computers, and \nam{REG}[1,2] was developed after the competitions, with their domains and tasks known, while the participants did not know them.
+
+\begin{table}[!tp]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular}{@{}lr@{\hspace{9pt}}rrrrrr@{\hspace{12pt}}rrrr@{\hspace{12pt}}rrrr@{}}
+\toprule
+ & & \multicolumn{6}{c@{\hspace{12pt}}}{from the literature} & \multicolumn{4}{c@{\hspace{12pt}}}{parts} & \multicolumn{4}{c}{combinations}\\
+\cmidrule(r{10pt}){3-8}\cmidrule(r{10pt}){9-12}\cmidrule{13-16}
+domain & tasks & \rotatebox{90}{$h^{\scx{blind}}$} & \rotatebox{90}{$h^{\mathrm{rmax}}$} & \rotatebox{90}{$h^{\scxt{DA}}$} & \rotatebox{90}{$h^{\scxt{PDB}}$} & \rotatebox{90}{$h^{\scxt{LMCut}}$} & \rotatebox{90}{$\hceg$ (offline)} & \rotatebox{90}{$\hceg\SpT$ (1)} & \rotatebox{90}{$\dnp\SpT$ (2)} & \rotatebox{90}{$\hnp$ (3)} & \rotatebox{90}{$\hlmc$ (4)} & \rotatebox{90}{\nam{MAX}[1,2]} & \rotatebox{90}{\textbf{\nam{REG}[1,2]}} & \rotatebox{90}{\nam{REG}[1,3]} & \rotatebox{90}{\nam{REG}[1,4]}\\
+\midrule
+counters & 20 & 3 & 4 & 4 & 5 & 5 & 5 & 4 & 12 & \textbf{20} & \textbf{20} & 13 & \textbf{20} & 3 & 3\\
+delivery & 20 & \textbf{6} & 4 & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & 1 & 1\\
+depots & 20 & 4 & 5 & 7 & \textbf{9} & 7 & 5 & 4 & 7 & 7 & 7 & 7 & 7 & 1 & 1\\
+drone & 20 & 3 & 3 & \textbf{4} & \textbf{4} & 3 & 3 & 3 & 3 & 3 & 3 & 3 & \textbf{4} & 3 & 3\\
+expedition & 20 & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & 1 & 2\\
+farmland & 20 & 4 & \textbf{15} & 4 & \textbf{15} & \textbf{15} & 4 & 4 & \textbf{15} & \textbf{15} & \textbf{15} & \textbf{15} & \textbf{15} & 3 & 3\\
+forestfire & 20 & 11 & 11 & 11 & 11 & \textbf{12} & 11 & 11 & 11 & 11 & 10 & 11 & 11 & 5 & 5\\
+hydropower & 20 & 9 & 10 & 10 & 11 & 11 & 12 & 12 & 12 & 12 & 18 & 12 & \textbf{20} & 6 & 7\\
+line-exchange & 20 & 4 & 6 & 4 & \textbf{7} & \textbf{7} & 5 & 5 & \textbf{7} & \textbf{7} & 6 & \textbf{7} & \textbf{7} & 0 & 0\\
+markettrader & 20 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0\\
+minecraft-pogo & 20 & \textbf{20} & 10 & \textbf{20} & \textbf{20} & 5 & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & 5 & \textbf{20} & \textbf{20} & 4 & 3\\
+minecraft-sword & 20 & \textbf{20} & 15 & \textbf{20} & \textbf{20} & 10 & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & 10 & \textbf{20} & \textbf{20} & 6 & 10\\
+mprime & 20 & 7 & 10 & 14 & 12 & \textbf{15} & \textbf{15} & 14 & 12 & 11 & 14 & 14 & \textbf{15} & 10 & 9\\
+onlycraft & 20 & 5 & 6 & 7 & \textbf{8} & 7 & 6 & 6 & 7 & 6 & 7 & 7 & 7 & 2 & 2\\
+petri-net & 20 & 7 & 12 & 14 & 11 & \textbf{15} & 12 & 11 & 14 & 14 & \textbf{15} & 13 & 14 & 0 & 0\\
+plant-watering & 20 & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & \textbf{20} & 16\\
+production & 20 & 2 & 2 & 2 & 2 & 2 & 2 & 2 & 2 & 2 & 2 & 2 & \textbf{18} & 17 & 15\\
+rover & 20 & 4 & 4 & \textbf{7} & 6 & \textbf{7} & 5 & 4 & 4 & 4 & \textbf{7} & 4 & 5 & 4 & 4\\
+sailing & 20 & 0 & 5 & 0 & 0 & 8 & 0 & 0 & 0 & 0 & \textbf{9} & 0 & 0 & 0 & 0\\
+satellite & 20 & 1 & 1 & \textbf{3} & 2 & 2 & 2 & \textbf{3} & 1 & 1 & 2 & \textbf{3} & \textbf{3} & 2 & \textbf{3}\\
+settlers & 20 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & \textbf{1} & 0 & \textbf{1} & 0 & 0\\
+sugar & 20 & 2 & 4 & 11 & 5 & 12 & 9 & 8 & 8 & 8 & \textbf{14} & 10 & 12 & 0 & 0\\
+zenotravel & 20 & 5 & 6\rlap{$^a$} & 8 & 10 & \textbf{11} & 6 & 6 & 8 & 8 & \textbf{11} & 8 & 9 & 6 & 5\\
+\midrule
+solved & 460 & 143 & 159 & 182 & 190 & 186 & 174 & 169 & 195 & 201 & 208 & 201 & \textbf{240} & 94 & 92\\
+mean over domains, \% & & 31.1 & 34.6 & 39.6 & 41.3 & 40.4 & 37.8 & 36.7 & 42.4 & 43.7 & 45.2 & 43.7 & \textbf{52.2} & 20.4 & 20.0\\
+\bottomrule
+\end{tabular}
+\caption{Solved tasks with 30 minutes and 8\,GB per task. Bold: most solved tasks of the row, unless all are equal.
+Five tasks of farmland cannot be translated by Numeric Fast Downward (NFD) within these limits and count as unsolved for every heuristic.
+$^a$\,$h^{\mathrm{rmax}}$ is not admissible on zenotravel, because it ignores assignment effects.
+All plan costs there agree with the other heuristics.}
+\label{tab:all}
+\end{table}
+
+\begin{table}[!tp]
+\centering\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular}{@{}lr@{\hspace{9pt}}rrrrrr@{\hspace{12pt}}rrrr@{\hspace{12pt}}rrrr@{}}
+\toprule
+ & & \multicolumn{6}{c@{\hspace{12pt}}}{from the literature} & \multicolumn{4}{c@{\hspace{12pt}}}{parts} & \multicolumn{4}{c}{combinations}\\
+\cmidrule(r{10pt}){3-8}\cmidrule(r{10pt}){9-12}\cmidrule{13-16}
+domain & tasks & \rotatebox{90}{$h^{\scx{blind}}$} & \rotatebox{90}{$h^{\mathrm{rmax}}$} & \rotatebox{90}{$h^{\scxt{DA}}$} & \rotatebox{90}{$h^{\scxt{PDB}}$} & \rotatebox{90}{$h^{\scxt{LMCut}}$} & \rotatebox{90}{$\hceg$ (offline)} & \rotatebox{90}{$\hceg\SpT$ (1)} & \rotatebox{90}{$\dnp\SpT$ (2)} & \rotatebox{90}{$\hnp$ (3)} & \rotatebox{90}{$\hlmc$ (4)} & \rotatebox{90}{\nam{MAX}[1,2]} & \rotatebox{90}{\textbf{\nam{REG}[1,2]}} & \rotatebox{90}{\nam{REG}[1,3]} & \rotatebox{90}{\nam{REG}[1,4]}\\
+\midrule
+counters & 20 & 3.0 & 3.4 & 0.7 & 3.9 & 4.7 & 3.2 & 3.2 & 10.2 & 16.5 & 15.4 & 9.9 & \textbf{17.1} & 2.8 & 2.8\\
+delivery & 20 & 3.8 & 3.1 & 0.6 & 3.3 & 4.3 & 1.1 & 3.4 & \textbf{4.7} & 4.2 & 4.0 & 4.3 & 3.4 & 0.3 & 0.6\\
+depots & 20 & 2.9 & 2.7 & 0.9 & \textbf{5.7} & 4.9 & 1.4 & 2.8 & 5.2 & 3.6 & 4.2 & 4.9 & 4.0 & 1.0 & 0.9\\
+drone & 20 & 3.0 & 2.9 & 1.2 & \textbf{3.4} & 3.0 & 3.0 & 3.0 & 3.0 & 3.0 & 3.0 & 3.0 & 3.2 & 2.6 & 2.6\\
+expedition & 20 & 4.6 & 4.5 & 2.8 & \textbf{5.2} & 4.6 & 2.7 & 4.8 & 5.1 & 4.7 & 4.3 & 4.8 & 3.9 & 0.2 & 0.2\\
+farmland & 20 & 3.2 & 12.9 & 0.4 & 11.3 & 13.9 & 3.0 & 3.1 & \textbf{14.9} & \textbf{14.9} & 14.8 & 14.6 & 12.2 & 3.0 & 3.0\\
+forestfire & 20 & 8.3 & 7.0 & 2.2 & \textbf{8.5} & 7.3 & 5.9 & 7.6 & \textbf{8.5} & 7.7 & 6.6 & 7.6 & 6.8 & 3.8 & 3.1\\
+hydropower & 20 & 6.7 & 5.2 & 1.2 & 4.9 & 5.0 & 8.3 & 8.9 & 8.4 & 6.6 & 5.2 & 9.3 & \textbf{11.1} & 3.0 & 3.2\\
+line-exchange & 20 & 2.5 & 3.7 & 0.5 & 4.5 & 3.7 & 0.4 & 2.9 & \textbf{4.6} & 3.4 & 2.8 & 3.7 & 3.0 & 0.0 & 0.0\\
+markettrader & 20 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0\\
+minecraft-pogo & 20 & 10.1 & 4.7 & 2.0 & 5.5 & 3.7 & 10.4 & \textbf{10.6} & 10.0 & 9.8 & 3.6 & 9.9 & 7.0 & 0.6 & 0.5\\
+minecraft-sword & 20 & \textbf{11.1} & 7.4 & 2.2 & 10.4 & 7.0 & 10.8 & 10.9 & 10.8 & 10.6 & 7.0 & 10.5 & 7.8 & 3.0 & 3.7\\
+mprime & 20 & 4.3 & 6.9 & 2.6 & 8.1 & 11.7 & \textbf{13.7} & 12.6 & 8.8 & 7.2 & 10.8 & 12.6 & 11.5 & 6.3 & 6.0\\
+onlycraft & 20 & 3.6 & 4.2 & 1.3 & \textbf{5.2} & 4.9 & 2.5 & 4.1 & 4.5 & 4.4 & 4.8 & 4.7 & 3.8 & 1.3 & 1.3\\
+petri-net & 20 & 3.4 & 4.9 & 5.2 & 5.5 & 6.5 & 1.9 & 5.4 & \textbf{7.4} & 5.7 & 6.0 & 6.3 & 5.9 & 0.0 & 0.0\\
+plant-watering & 20 & 19.0 & 19.4 & 6.2 & 19.8 & 19.7 & 17.1 & 19.4 & 19.9 & 19.9 & \textbf{20.0} & 19.8 & 19.9 & 15.5 & 12.5\\
+production & 20 & 2.0 & 2.0 & 0.4 & 2.0 & 2.0 & 2.0 & 2.0 & 2.0 & 2.0 & 2.0 & 2.0 & \textbf{17.0} & 11.0 & 11.0\\
+rover & 20 & 3.8 & 4.0 & 0.9 & 5.0 & \textbf{5.6} & 4.1 & 4.0 & 4.0 & 3.9 & 5.3 & 4.0 & 4.2 & 4.0 & 4.0\\
+sailing & 20 & 0.0 & 2.4 & 0.0 & 0.0 & \textbf{4.4} & 0.0 & 0.0 & 0.0 & 0.0 & \textbf{4.4} & 0.0 & 0.0 & 0.0 & 0.0\\
+satellite & 20 & 1.0 & 1.0 & 0.4 & 1.7 & 1.6 & 2.0 & 2.4 & 1.0 & 0.9 & 1.7 & \textbf{2.8} & 2.4 & 1.6 & 1.6\\
+settlers & 20 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & 0.0 & \textbf{0.2} & 0.0 & 0.0 & 0.0 & 0.0\\
+sugar & 20 & 1.1 & 1.2 & 2.0 & 2.6 & 4.4 & 3.8 & 4.8 & 4.4 & 3.3 & 5.8 & 5.8 & \textbf{6.1} & 0.0 & 0.0\\
+zenotravel & 20 & 4.2 & 5.0 & 1.5 & 6.0 & 9.0 & 5.3 & 5.7 & 7.3 & 7.0 & \textbf{9.3} & 6.7 & 7.3 & 4.4 & 3.9\\
+\midrule
+sum & 460 & 101 & 109 & 35 & 122 & 132 & 103 & 121 & 145 & 139 & 141 & 147 & \textbf{158} & 65 & 61\\
+mean over domains, \% & & 22.0 & 23.6 & 7.7 & 26.6 & 28.7 & 22.3 & 26.4 & 31.4 & 30.3 & 30.8 & 32.0 & \textbf{34.3} & 14.1 & 13.2\\
+\bottomrule
+\end{tabular}
+\caption{Time scores of the runs of Table~\ref{tab:all}. A task that is solved in $t$ seconds gives $1$ point if $t\le1$ and $1-\log t/\log 1800$ points otherwise; an unsolved task gives $0$. Bold: highest score of the row, unless all are equal.}
+\label{tab:time}
+\end{table}
+
+\begin{table}[!tp]
+\centering\footnotesize
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular}{@{}lr@{\hspace{12pt}}rrrrrrrrrr@{\hspace{14pt}}r@{}}
+\toprule
+ & & \multicolumn{10}{c@{\hspace{14pt}}}{published results \cite{ipc26}} & ours\\
+\cmidrule(r{12pt}){3-12}\cmidrule{13-13}
+domain & tasks & \rotatebox{90}{Count Downward Together-opt-2} & \rotatebox{90}{Count Downward Together-opt-1} & \rotatebox{90}{PlanForge-opt-2} & \rotatebox{90}{Count Downward-opt-1} & \rotatebox{90}{Count Downward-opt-2} & \rotatebox{90}{PlanForge-opt-1} & \rotatebox{90}{A$^*$ with $h^{\max}$ (baseline)} & \rotatebox{90}{Tyr-opt-ground} & \rotatebox{90}{Tyr-opt-lift} & \rotatebox{90}{A$^*$ blind (baseline)} & \rotatebox{90}{\textbf{\nam{REG}[1,2]}}\\
+\midrule
+expedition & 20 & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & \textbf{6} & 5 & 5 & \textbf{6} & 5 & 5 & \textbf{6}\\
+forestfire & 20 & \textbf{11} & \textbf{11} & \textbf{11} & 10 & \textbf{11} & \textbf{11} & \textbf{11} & 9 & 6 & 7 & \textbf{11}\\
+line-exchange & 20 & \textbf{7} & \textbf{7} & 5 & \textbf{7} & 5 & 4 & 5 & 6 & 4 & 3 & \textbf{7}\\
+onlycraft & 20 & 6 & 2 & 3 & 2 & 2 & 2 & 2 & 2 & 2 & 2 & \textbf{7}\\
+petri-net & 20 & \textbf{15} & 9 & 10 & 9 & 9 & 9 & 3 & 3 & 3 & 2 & 14\\
+settlers & 20 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & \textbf{1}\\
+\midrule
+solved & 120 & 45 & 35 & 35 & 34 & 33 & 31 & 26 & 26 & 20 & 19 & \textbf{46}\\
+mean over domains, \% & & 37.5 & 29.2 & 29.2 & 28.3 & 27.5 & 25.8 & 21.7 & 21.7 & 16.7 & 15.8 & \textbf{38.3}\\
+\bottomrule
+\end{tabular}
+\caption{IPC 2026, numeric track, optimal planning with simple numeric conditions and effects: solved tasks with 30 minutes and 8\,GB per task. Bold: most solved tasks of the row, unless all are equal. The published numbers are taken unchanged from Table~12 of the report \cite{ipc26}.}
+\label{tab:ipc26}
+\end{table}
+
+\begin{table}[!tp]
+\centering\footnotesize
+\setlength{\tabcolsep}{5pt}
+\renewcommand{\arraystretch}{1.08}
+\begin{tabular}{@{}lr@{\hspace{12pt}}rrrrrrrr@{\hspace{14pt}}r@{}}
+\toprule
+ & & \multicolumn{8}{c@{\hspace{14pt}}}{published results \cite{ipc23data}} & ours\\
+\cmidrule(r{12pt}){3-10}\cmidrule{11-11}
+domain & tasks & \rotatebox{90}{NLM-CutPlan Orbit} & \rotatebox{90}{ENHSP opt} & \rotatebox{90}{NLM-CutPlan} & \rotatebox{90}{NLM-CutPlan OC Orbit} & \rotatebox{90}{NLM-CutPlan OC} & \rotatebox{90}{ENHSP blind} & \rotatebox{90}{OMTPlan (parallel)} & \rotatebox{90}{OMTPlan (sequential)} & \rotatebox{90}{\textbf{\nam{REG}[1,2]}}\\
+\midrule
+block-grouping & 20 & 0 & \textbf{2} & 0 & 0 & 0 & 0 & 1 & 0 & 0\rlap{$^a$}\\
+counters & 20 & 4 & 4 & 5 & 5 & 4 & 3 & 4 & 2 & \textbf{20}\\
+delivery & 20 & 5 & 2 & 1 & 2 & 2 & 2 & 1 & 1 & \textbf{6}\\
+expedition & 20 & 5 & 5 & \textbf{6} & \textbf{6} & \textbf{6} & 5 & 1 & 0 & \textbf{6}\\
+ext-plant-watering & 20 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0\\
+farmland & 20 & 13 & \textbf{18} & 11 & 12 & 7 & 4 & 0 & 0 & 15\\
+hydropower & 20 & 10 & 8 & 8 & 7 & 11 & 8 & 1 & 1 & \textbf{20}\\
+markettrader & 20 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0 & 0\\
+mprime & 20 & 14 & 11 & 13 & 10 & 10 & 4 & 6 & 5 & \textbf{15}\\
+pathwaysmetric & 20 & \textbf{1} & \textbf{1} & 0 & 0 & 0 & 0 & \textbf{1} & \textbf{1} & \textbf{1}\\
+rover & 20 & 4 & 4 & 3 & 4 & 2 & 4 & \textbf{6} & 4 & 5\\
+sailing & 20 & \textbf{7} & 3 & 6 & 6 & 6 & 0 & 0 & 0 & 0\\
+sugar & 20 & 8 & 6 & 4 & 5 & 8 & 0 & 1 & 3 & \textbf{12}\\
+\midrule
+solved & 260 & 71 & 64 & 57 & 57 & 56 & 30 & 22 & 17 & \textbf{100}\\
+mean over domains, \% & & 27.3 & 24.6 & 21.9 & 21.9 & 21.5 & 11.5 & 8.5 & 6.5 & \textbf{38.5}\\
+\bottomrule
+\end{tabular}
+\caption{IPC 2023, numeric track, optimal planning with simple numeric conditions and effects: solved tasks with 30 minutes and 8\,GB per task. Bold: most solved tasks of the row, unless all are equal. The published numbers are taken unchanged from the website of the competition \cite{ipc23data}.
+Five tasks of farmland cannot be translated by Numeric Fast Downward (NFD) within these limits and count as unsolved.
+$^a$\,Not run, because goals with disjunctions are not supported by our heuristic.}
+\label{tab:ipc23}
+\end{table}
+
+\clearpage
+\begin{thebibliography}{99}\small\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}
+\bibitem{eifler} R.~Eifler, M.~Fickert. Online refinement of Cartesian abstraction heuristics. \emph{SoCS} 2018.
+\bibitem{fritzsche} M.~Fritzsche et al. Managing infinite abstractions in numeric pattern database heuristics. \emph{AAAI} 2026.
+\bibitem{fritzscheda} M.~Fritzsche, D.~Gnad, M.~Gruntov, A.~Shleyfman. Domain-abstraction heuristics for simple numeric planning. \emph{SoCS} 2026.
+\bibitem{ipc23data} J.~Espasa Arxer, E.~Scala. International Planning Competition 2023, numeric tracks. Table of the optimal track (\texttt{opt.csv}). \texttt{ipc2023-numeric.github.io}.
+\bibitem{ipc26} L.~Bonassi, A.~Burigana, J.~Espasa Arxer, F.~Fabiano, F.~Percassi, E.~Scala. The 2026 International Planning Competition. \texttt{arXiv:2612.01395}, 2026.
+\bibitem{kuroiwa} R.~Kuroiwa, A.~Shleyfman, C.~Piacentini, M.~P.~Castro, J.~C.~Beck. The LM-cut heuristic family for optimal numeric planning with simple conditions. \emph{JAIR} 2022.
+\bibitem{piacentini} C.~Piacentini, M.~P.~Castro, A.~A.~Cire, J.~C.~Beck. Linear and integer programming-based heuristics for cost-optimal numeric planning. \emph{AAAI} 2018.
+\bibitem{planforge} M.~Fritzsche, M.~Pozo, M.~Gruntov, A.~Shleyfman, D.~Gnad. PlanForge. Planner of the \emph{IPC 2026}, numeric track. \texttt{github.com/mrlab-ai/PlanForge}.
+\bibitem{pommerening} F.~Pommerening, M.~Helmert, G.~R\"oger, J.~Seipp. From non-negative to general operator cost partitioning. \emph{AAAI} 2015.
+\bibitem{scala} E.~Scala, P.~Haslum, S.~Thi\'ebaux, M.~Ramirez. Subgoaling techniques for satisficing and optimal numeric planning. \emph{JAIR} 2020.
+\bibitem{schindler} T.~Schindler, D.~Speck, M.~Helmert. Cartesian abstraction refinement for simple numeric planning. \emph{ICAPS} 2026.
+\bibitem{seipp} J.~Seipp. Online saturated cost partitioning for classical planning. \emph{ICAPS} 2021.
+\bibitem{shleyfman} A.~Shleyfman, R.~Kuroiwa, J.~C.~Beck. Symmetry detection and breaking in linear cost-optimal numeric planning. \emph{ICAPS} 2023.
+\bibitem{vandenbriel} M.~van den Briel, J.~Benton, S.~Kambhampati, T.~Vossen. An LP-based heuristic for optimal planning. \emph{CP} 2007.
+\end{thebibliography}
+\end{document}

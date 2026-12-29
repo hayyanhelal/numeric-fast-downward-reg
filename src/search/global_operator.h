@@ -98,7 +98,8 @@ public:
     }
 
     ap_float get_cost() const {return cost; }
-    void set_cost(ap_float init_cost);
+    ap_float get_metric_change(ap_float init_cost) const;
+    void set_cost(ap_float new_cost) {cost = new_cost; }
 };
 
 #endif

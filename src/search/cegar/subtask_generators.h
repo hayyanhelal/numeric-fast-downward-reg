@@ -51,7 +51,7 @@ public:
 class GoalDecomposition : public SubtaskGenerator {
     FactOrder fact_order;
 
-    Facts get_goal_facts(const TaskProxy &task_proxy) const;
+    Facts get_goal_facts(const std::shared_ptr<AbstractTask> &task) const;
 
 public:
     explicit GoalDecomposition(const options::Options &options);

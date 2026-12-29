@@ -19,6 +19,7 @@
 #include "utils/planvis.h"
 
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -423,10 +424,29 @@ void read_everything(istream &in) {
     ap_float init_cost = g_state_registry->evaluate_metric(g_initial_state().get_numeric_vars());
     if(DEBUG) cout << "Cost of initial state is " << init_cost << endl; // usually 0.0
 
-    for (auto &op : g_operators) {
-    	op.set_cost(init_cost); // has to be done after the g_state_registry has been created
-    	g_min_action_cost = min(g_min_action_cost, op.get_cost());
-    	g_max_action_cost = max(g_max_action_cost, op.get_cost());
+    // The cost of an action is its change of the metric, which can be 0. Only if no action changes the metric,
+    // the costs of the translator are used.
+    if (g_use_metric) {
+        vector<ap_float> changes;
+        for (const auto &op : g_operators)
+            changes.push_back(op.get_metric_change(init_cost));
+        if (any_of(changes.begin(), changes.end(), [](ap_float change) {return change != 0; })) {
+            for (size_t i = 0; i < g_operators.size(); ++i) {
+                if (changes[i] < 0) {
+                    cerr << "Action " << g_operators[i].get_name() << " has negative cost " << changes[i] << endl;
+                    utils::exit_with(utils::ExitCode::UNSUPPORTED);
+                }
+                g_operators[i].set_cost(changes[i]);
+            }
+        }
+        cout << "Actions with cost 0: " << count(changes.begin(), changes.end(), 0) << " of " << changes.size() << endl;
+    } else {
+        for (auto &op : g_operators)
+            op.set_cost(1);
+    }
+    for (const auto &op : g_operators) {
+        g_min_action_cost = min(g_min_action_cost, op.get_cost());
+        g_max_action_cost = max(g_max_action_cost, op.get_cost());
     }
 
     cout << "Variables: " << num_vars << endl;

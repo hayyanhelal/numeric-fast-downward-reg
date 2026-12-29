@@ -1,7 +1,7 @@
 #ifndef OsiIPCpxSolverInterface_h
 #define OsiIPCpxSolverInterface_h
 
-#ifdef USE_LP
+#ifdef COIN_HAS_IPCPLEX
 
 #include "OsiSolverInterface.hpp"
 #include "OsiCpxSolverInterface.hpp"

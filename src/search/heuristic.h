@@ -90,6 +90,12 @@ public:
 
     OperatorCost get_cost_type() const {return cost_type; }
 
+    /*
+      Used by A* with lazy=true: before a state taken from the open list is evaluated again, the search passes the value with which the
+      state was in the open list. Infinity: the state is new.
+    */
+    virtual void set_evaluation_bound(ap_float /*bound*/) {}
+
     static void add_options_to_parser(options::OptionParser &parser);
     static options::Options default_options();
 

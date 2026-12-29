@@ -4,7 +4,7 @@ import copy
 
 from . import conditions
 from . import effects
-from effects import NumericEffect
+from .effects import NumericEffect
 from . import pddl_types
 from . import f_expression
 
@@ -135,12 +135,9 @@ class Action(object):
         if effect_list:
 #            print("DEBUG: actions.Action.instantiate: metric %s" % [task.metric])
             # task.metric is a tuple where metric[0] in {'<','>'} and metric[1] the PNE to be minimized/maximized            
-            if (task.metric[1] != -1):   
+            if (task.metric[1] != -1):
                 if self.cost is None:
-                    cost = 0.0 # With NFD the cost field stores an evaluation of the 
-                               # numeric fluents after applying the action in the initial state.
-                               # In tasks where action costs are used, but no cost
-                               # is specified for the action, its assumed cost is zero.   
+                    cost = 1.0
                 else:
                     assert(isinstance(self.cost, effects.NumericEffect))  
                     cost = self.cost.effect.instantiate_cost(var_mapping, fluent_functions, init_function_vals, task)

@@ -46,7 +46,7 @@ void add_lp_solver_option_to_parser(OptionParser &parser) {
         "lpsolver",
         lp_solvers,
         "external solver that should be used to solve linear programs",
-        "CPLEX",
+        "CLP",
         lp_solvers_doc);
 }
 
@@ -63,8 +63,8 @@ void add_lp_solver_option_to_parser(OptionParser &parser) {
         parser.add_enum_option(
                                "lprelaxation",
                                lp_constraints,
-                               "extra constraints to the delete relaxation",
-                               "delete relaxation",
+                               "solve the LP relaxation (lp) or the integer program (ip)",
+                               "lp",
                                lp_constraints_doc);
     }
     
@@ -325,6 +325,8 @@ void LPSolver::set_objective_coefficient(int index, double coefficient) {
 void LPSolver::set_constraint_lower_bound(int index, double bound) {
     assert(index < get_num_constraints());
     try {
+        if (bound > lp_solver->getRowUpper()[index])
+            lp_solver->setRowUpper(index, bound);
         lp_solver->setRowLower(index, bound);
     } catch (CoinError &error) {
         handle_coin_error(error);
@@ -335,6 +337,8 @@ void LPSolver::set_constraint_lower_bound(int index, double bound) {
 void LPSolver::set_constraint_upper_bound(int index, double bound) {
     assert(index < get_num_constraints());
     try {
+        if (bound < lp_solver->getRowLower()[index])
+            lp_solver->setRowLower(index, bound);
         lp_solver->setRowUpper(index, bound);
     } catch (CoinError &error) {
         handle_coin_error(error);

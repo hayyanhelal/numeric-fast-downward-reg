@@ -13,6 +13,14 @@ from . import f_expression
 
 DEBUG = False
 
+
+def _commutative_part_sort_key(exp):
+    if isinstance(exp, f_expression.NumericConstant):
+        return (0, exp.value)
+    if isinstance(exp, f_expression.PrimitiveNumericExpression):
+        return (1, exp.symbol, exp.args)
+    return (2, repr(exp))
+
 class Task(object):
     FUNCTION_SYMBOLS = dict()     
     def __init__(self, domain_name, task_name, requirements,
@@ -209,7 +217,7 @@ class DerivedFunctionAdministrator(object):
             if exp.op in ("+","*"):
                 if DEBUG: print("DEBUG tasks.py checking parts of exp ", exp)
                 if DEBUG: print("DEBUG tasks.py exp.parts befor %s" % [exp.parts])
-                exp.parts = tuple(sorted(list(exp.parts))) # as addition and multiplication are commutative, we only generate one derived expression
+                exp.parts = tuple(sorted(list(exp.parts), key=_commutative_part_sort_key))
                 if DEBUG: print("DEBUG tasks.py exp.parts after %s" % [exp.parts])
             keylist = [exp.op] + [self.get_derived_function(part) for part in exp.parts]
             if DEBUG: print ("keylist = %s"%keylist)

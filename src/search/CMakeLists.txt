@@ -40,7 +40,12 @@ if(WIN32)
 endif()
 
 if (PLUGIN_SYMMETRIES_ENABLED)
-    target_link_libraries(downward ${CMAKE_CURRENT_SOURCE_DIR}/bliss-0.73/libbliss.a)
+    # Bliss has its own Makefile.
+    set(BLISS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/bliss-0.73)
+    add_custom_command(OUTPUT ${BLISS_DIR}/libbliss.a COMMAND make WORKING_DIRECTORY ${BLISS_DIR})
+    add_custom_target(bliss DEPENDS ${BLISS_DIR}/libbliss.a)
+    add_dependencies(downward bliss)
+    target_link_libraries(downward ${BLISS_DIR}/libbliss.a)
 endif()
 
 # If any enabled plugin requires an LP solver, compile with all

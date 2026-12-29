@@ -9,10 +9,17 @@
 #include <utility>
 #include <vector>
 
+#include "../numeric/interval.h"
+#include "../numeric_pdbs/numeric_task_proxy.h"
+
 class AbstractTask;
 
 namespace additive_heuristic {
 class AdditiveHeuristic;
+}
+
+namespace interval_add_heuristic {
+class IntervalAddHeuristic;
 }
 
 namespace cegar {
@@ -23,6 +30,9 @@ const int INF = std::numeric_limits<int>::max();
 
 extern std::unique_ptr<additive_heuristic::AdditiveHeuristic>
 create_additive_heuristic(const std::shared_ptr<AbstractTask> &task);
+
+extern std::unique_ptr<interval_add_heuristic::IntervalAddHeuristic>
+create_numeric_additive_heuristic(const std::shared_ptr<AbstractTask> &task);
 
 /*
   The set of relaxed-reachable facts is the possibly-before set of facts that
@@ -38,6 +48,10 @@ extern std::vector<int> get_operator_costs(const TaskProxy &task);
 extern int get_pre(const OperatorProxy &op, int var_id);
 extern int get_eff(const OperatorProxy &op, int var_id);
 extern int get_post(const OperatorProxy &op, int var_id);
+
+extern Interval get_numeric_pre(const numeric_pdb_helper::NumericOperatorProxy &op, int var_id);
+extern Interval get_numeric_post(const numeric_pdb_helper::NumericOperatorProxy &op, int var_id, const Interval &current_interval);
+extern Interval get_interval(const numeric_condition::RegularNumericCondition &condition);
 }
 
 /*

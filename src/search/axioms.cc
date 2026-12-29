@@ -1,7 +1,11 @@
 #include "axioms.h"
+
+#include <functional>
+#include <iostream>
 #include "global_operator.h"
 #include "globals.h"
 #include "int_packer.h"
+#include "utils/system.h"
 
 #include <algorithm>
 #include <cassert>
@@ -183,10 +187,61 @@ void AxiomEvaluator::evaluate(PackedStateBin *buffer, std::vector<ap_float> &num
     }
 }
 
+void AxiomEvaluator::evaluate(std::vector<int> &state, std::vector<ap_float> &numeric_state) {
+    if (!has_axioms()) {
+        if (DEBUG) cout << "Task has no axioms -> return" << endl;
+        return;
+    }
+    if (has_numeric_axioms()) {
+        evaluate_comparison_axioms(state, numeric_state);
+    }
+    if (has_logic_axioms()) {
+        evaluate_logic_axioms(state);
+    }
+}
+
+/*
+  The translator does not write numeric axioms in dependency order (e.g. it may
+  write d2 := x - d1 before d1 := y + 1). Evaluating them in file order in a
+  single pass then uses stale values of nested derived variables. We therefore
+  evaluate them in a topological order of their dependencies, computed once.
+*/
+static const std::vector<int> &get_arithmetic_axiom_order() {
+	static std::vector<int> order;
+	static bool computed = false;
+	if (computed)
+		return order;
+	computed = true;
+	const int num_axioms = g_ass_axioms.size();
+	std::vector<int> producer(g_numeric_var_names.size(), -1);
+	for (int i = 0; i < num_axioms; ++i)
+		producer[g_ass_axioms[i].affected_variable] = i;
+	std::vector<int> mark(num_axioms, 0); // 0 new, 1 on stack, 2 done
+	std::function<void(int)> visit = [&](int i) {
+		if (mark[i] == 2)
+			return;
+		if (mark[i] == 1) {
+			std::cerr << "Error: cyclic numeric axioms." << std::endl;
+			utils::exit_with(utils::ExitCode::CRITICAL_ERROR);
+		}
+		mark[i] = 1;
+		for (int var : {g_ass_axioms[i].var_lhs, g_ass_axioms[i].var_rhs}) {
+			if (var >= 0 && producer[var] >= 0)
+				visit(producer[var]);
+		}
+		mark[i] = 2;
+		order.push_back(i);
+	};
+	for (int i = 0; i < num_axioms; ++i)
+		visit(i);
+	return order;
+}
+
 void AxiomEvaluator::evaluate_arithmetic_axioms(std::vector<ap_float> &numeric_state)
 {
 //	int current_layer = -1;
-	for (const auto & ax : g_ass_axioms) {
+	for (int axiom_index : get_arithmetic_axiom_order()) {
+		const auto &ax = g_ass_axioms[axiom_index];
 		assert(g_numeric_var_names.size() == numeric_state.size());
 //		int next_layer = g_numeric_axiom_layers[ax.affected_variable];
 //		assert(next_layer >= current_layer);
@@ -349,6 +404,94 @@ void AxiomEvaluator::evaluate_logic_axioms(PackedStateBin *buffer) {
             for (size_t i = 0; i < nbf_info.size(); ++i) {
                 int var_no = nbf_info[i].var_no;
                 if (g_state_packer->get(buffer, var_no) == g_default_axiom_values[var_no])
+                    queue.push_back(nbf_info[i].literal);
+            }
+        }
+    }
+}
+
+void AxiomEvaluator::evaluate_comparison_axioms(
+        std::vector<int> &state, std::vector<ap_float> &numeric_state) {
+    for (const auto &ax : g_comp_axioms) {
+        int var = ax.affected_variable;
+        assert(ax.var_lhs < (int) numeric_state.size());
+        assert(ax.var_rhs < (int) numeric_state.size());
+        ap_float left = numeric_state[ax.var_lhs];
+        ap_float right = numeric_state[ax.var_rhs];
+        bool result;
+        switch (ax.op) {
+            case lt: result = left < right; break;
+            case le: result = left <= right; break;
+            case eq: result = left == right; break;
+            case ge: result = left >= right; break;
+            case gt: result = left > right; break;
+            case ue: result = left != right; break;
+            default:
+                cout << "Error: No comparison operators are allowed here." << endl;
+                assert(false);
+                result = false;
+                break;
+        }
+        state[var] = (result ? 0 : 1);
+    }
+}
+
+void AxiomEvaluator::evaluate_logic_axioms(std::vector<int> &state) {
+    if (!has_logic_axioms())
+        return;
+    assert(queue.empty());
+    for (size_t i = 0; i < g_axiom_layers.size(); ++i) {
+        if (g_axiom_layers[i] == -1) {
+            queue.push_back(&axiom_literals[i][state[i]]);
+        } else if (g_axiom_layers[i] <= g_last_arithmetic_axiom_layer) {
+            cerr << "Encountered logic variable in an axiom layer reserved for numeric variables" << endl;
+            dump_variable(i);
+            assert(false);
+        } else if (g_axiom_layers[i] == g_comparison_axiom_layer) {
+            queue.push_back(&axiom_literals[i][state[i]]);
+        } else if (g_axiom_layers[i] <= g_last_logic_axiom_layer) {
+            state[i] = g_default_axiom_values[i];
+        } else {
+            cout << "Error: Encountered a variable with an axiom layer exceeding "
+                 << "the maximal computed axiom layer." << endl;
+            exit(1);
+        }
+    }
+
+    for (size_t i = 0; i < rules.size(); ++i) {
+        rules[i].unsatisfied_conditions = rules[i].condition_count;
+        if (rules[i].condition_count == 0) {
+            int var_no = rules[i].effect_var;
+            container_int val = rules[i].effect_val;
+            if (state[var_no] != val) {
+                state[var_no] = val;
+                queue.push_back(rules[i].effect_literal);
+            }
+        }
+    }
+
+    for (size_t layer_no = 0; layer_no < nbf_info_by_layer.size(); ++layer_no) {
+        while (!queue.empty()) {
+            AxiomLiteral *curr_literal = queue.back();
+            queue.pop_back();
+            for (size_t i = 0; i < curr_literal->condition_of.size(); ++i) {
+                AxiomRule *rule = curr_literal->condition_of[i];
+                if (--rule->unsatisfied_conditions == 0) {
+                    int var_no = rule->effect_var;
+                    container_int val = rule->effect_val;
+                    if (state[var_no] != val) {
+                        state[var_no] = val;
+                        queue.push_back(rule->effect_literal);
+                    }
+                }
+            }
+        }
+
+        if (layer_no != nbf_info_by_layer.size() - 1) {
+            const vector<NegationByFailureInfo> &nbf_info = nbf_info_by_layer[layer_no];
+            for (size_t i = 0; i < nbf_info.size(); ++i) {
+                int var_no = nbf_info[i].var_no;
+                if (state[var_no] == g_default_axiom_values[var_no])
                     queue.push_back(nbf_info[i].literal);
             }
         }

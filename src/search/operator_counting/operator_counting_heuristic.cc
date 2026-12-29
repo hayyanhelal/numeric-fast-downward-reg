@@ -7,6 +7,9 @@
 
 #include "../utils/markup.h"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace std;
 
 namespace operator_counting {
@@ -23,8 +26,11 @@ OperatorCountingHeuristic::~OperatorCountingHeuristic() {
 void OperatorCountingHeuristic::initialize() {
     vector<lp::LPVariable> variables;
     double infinity = lp_solver.get_infinity();
+    integral_costs = true;
     for (OperatorProxy op : task_proxy.get_operators()) {
-        int op_cost = op.get_cost();
+        double op_cost = op.get_cost();   // not int: costs can have decimals
+        if (fabs(op_cost - round(op_cost)) > 1e-9)
+            integral_costs = false;
         stringstream name;
         name << "m_" << op.get_name();
         variables.push_back(lp::LPVariable(0, infinity, op_cost, name.str()));
@@ -60,7 +66,9 @@ ap_float OperatorCountingHeuristic::compute_heuristic(const State &state) {
     if (lp_solver.has_optimal_solution()) {
         double epsilon = 0.01;
         double objective_value = lp_solver.get_objective_value();
-        result = ceil(objective_value - epsilon);
+        // Rounding up is admissible only if all costs are integers.
+        result = integral_costs ? ceil(objective_value - epsilon)
+            : max(0.0, objective_value - 0.0001 * max(1.0, objective_value));
     } else {
         result = DEAD_END;
     }

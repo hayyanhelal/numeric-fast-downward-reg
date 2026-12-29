@@ -214,6 +214,7 @@ void SearchSpace::trace_path_symmetry(const GlobalState &goal_state,
             if (new_state.get_id() == state.get_id() || new_state.same_values(state)) {
                 if (min_op == nullptr || op->get_cost() < min_cost) {
                     min_op = op;
+                    min_cost = op->get_cost();
                 }
             } 
         }
@@ -225,6 +226,10 @@ void SearchSpace::trace_path_symmetry(const GlobalState &goal_state,
         }
 
         path.push_back(min_op);
+    }
+    if (!test_goal(true_state_trace.back())) {
+        cout << "error: the plan found with symmetries does not reach the goal" << endl;
+        exit(1);
     }
 }
 

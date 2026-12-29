@@ -6,6 +6,7 @@ from __future__ import print_function
 
 from . import limits
 
+import os
 import subprocess
 import sys
 
@@ -16,6 +17,9 @@ def check_call(cmd, stdin=None, time_limit=None, memory_limit=None):
         limits.set_memory_limit(memory_limit)
 
     kwargs = {}
+    if time_limit is not None:
+        # The space-time tradeoff of the regular heuristic depends on the time limit.
+        kwargs["env"] = dict(os.environ, PLANNER_TIME_LIMIT=str(time_limit))
     if time_limit is not None or memory_limit is not None:
         if limits.can_set_limits():
             kwargs["preexec_fn"] = set_limits

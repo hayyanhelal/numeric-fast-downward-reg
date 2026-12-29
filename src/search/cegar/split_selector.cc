@@ -22,7 +22,8 @@ SplitSelector::SplitSelector(
     PickSplit pick)
     : task(task),
       task_proxy(*task),
-      pick(pick) {
+      pick(pick),
+      num_choices(0) {
     if (pick == PickSplit::MIN_HADD || pick == PickSplit::MAX_HADD) {
         additive_heuristic = create_additive_heuristic(task);
         additive_heuristic->initialize_and_compute_heuristic_for_cegar(
@@ -36,7 +37,32 @@ SplitSelector::~SplitSelector() {
 
 int SplitSelector::get_num_unwanted_values(
     const AbstractState &state, const Split &split) const {
-    int num_unwanted_values = state.count(split.var_id) - split.values.size();
+    int num_unwanted_values;
+    if (split.is_numeric()) {
+        const Interval &state_interval = state.get_interval(split.var_id, true);
+        assert(state_interval.contains(split.numeric_values));
+
+        if (split.numeric_values.left == -::INF ||
+            split.numeric_values.right == ::INF) {
+            return numeric_limits<int>::max();
+        }
+
+        ap_float left_unwanted = split.numeric_values.left - state_interval.left;
+        ap_float right_unwanted = state_interval.right - split.numeric_values.right;
+        assert((abs(left_unwanted) < 1e-9) || (abs(right_unwanted) < 1e-9));
+
+        ap_float unwanted_interval_width = left_unwanted + right_unwanted;
+
+        // We expect that one of the boundaries matches (within floating point tolerance)
+
+        // Check if interval width would overflow an int
+        if (unwanted_interval_width > numeric_limits<int>::max()) {
+            return numeric_limits<int>::max();
+        }
+        num_unwanted_values = static_cast<int>(round(unwanted_interval_width));
+    } else {
+        num_unwanted_values = state.count(split.var_id, false) - split.values.size();
+    }
     assert(num_unwanted_values >= 1);
     return num_unwanted_values;
 }
@@ -44,7 +70,7 @@ int SplitSelector::get_num_unwanted_values(
 double SplitSelector::get_refinedness(const AbstractState &state, int var_id) const {
     double all_values = task_proxy.get_variables()[var_id].get_domain_size();
     assert(all_values >= 2);
-    double remaining_values = state.count(var_id);
+    double remaining_values = state.count(var_id, false);
     assert(2 <= remaining_values && remaining_values <= all_values);
     double refinedness = -(remaining_values / all_values);
     assert(-1.0 <= refinedness && refinedness < 0.0);
@@ -80,11 +106,21 @@ int SplitSelector::get_max_hadd_value(int var_id, const vector<int> &values) con
     return max_hadd;
 }
 
-double SplitSelector::rate_split(const AbstractState &state, const Split &split) const {
+double SplitSelector::rate_split(
+    const AbstractState &state, const Split &split, PickSplit strategy) const {
+    if (split.is_numeric()) {
+        // For numeric splits, only MIN_UNWANTED and MAX_UNWANTED are implemented
+        if (strategy != PickSplit::MIN_UNWANTED && strategy != PickSplit::MAX_UNWANTED) {
+            cerr << "SplitSelector::rate_split: Unsupported pick strategy for numeric splits: "
+                 << static_cast<int>(strategy) << endl;
+            utils::exit_with(utils::ExitCode::INPUT_ERROR);
+        }
+    }
+
     int var_id = split.var_id;
     const vector<int> &values = split.values;
     double rating;
-    switch (pick) {
+    switch (strategy) {
     case PickSplit::MIN_UNWANTED:
         rating = -get_num_unwanted_values(state, split);
         break;
@@ -104,7 +140,7 @@ double SplitSelector::rate_split(const AbstractState &state, const Split &split)
         rating = get_max_hadd_value(var_id, values);
         break;
     default:
-        cout << "Invalid pick strategy: " << static_cast<int>(pick) << endl;
+        cout << "Invalid pick strategy: " << static_cast<int>(strategy) << endl;
         utils::exit_with(utils::ExitCode::INPUT_ERROR);
     }
     return rating;
@@ -122,10 +158,14 @@ const Split &SplitSelector::pick_split(const AbstractState &state,
         return *g_rng()->choose(splits);
     }
 
+    PickSplit strategy = pick;
+    if (pick == PickSplit::MINMAX_UNWANTED)
+        strategy = num_choices++ % 2 == 0 ? PickSplit::MIN_UNWANTED : PickSplit::MAX_UNWANTED;
+
     double max_rating = numeric_limits<double>::lowest();
     const Split *selected_split = nullptr;
     for (const Split &split : splits) {
-        double rating = rate_split(state, split);
+        double rating = rate_split(state, split, strategy);
         if (rating > max_rating) {
             selected_split = &split;
             max_rating = rating;

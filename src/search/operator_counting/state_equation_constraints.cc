@@ -1,5 +1,7 @@
 #include "state_equation_constraints.h"
 
+#include "goal_facts.h"
+
 #include "../globals.h"
 #include "../option_parser.h"
 #include "../plugin.h"
@@ -81,9 +83,8 @@ void StateEquationConstraints::initialize_constraints(
     // Initialize goal state.
     VariablesProxy variables = task_proxy.get_variables();
     goal_state = vector<int>(variables.size(), numeric_limits<int>::max());
-    for (FactProxy goal : task_proxy.get_goals()) {
-        goal_state[goal.get_variable().get_id()] = goal.get_value();
-    }
+    for (const auto &goal : get_goal_facts(task_proxy))
+        goal_state[goal.first] = goal.second;
 }
 
 bool StateEquationConstraints::update_constraints(const State &state,

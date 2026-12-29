@@ -141,6 +141,32 @@ ALIASES["seq-opt-lmcut"] = [
     "--search", "astar(lmcut())"]
 
 
+def _with_symmetry_pruning(heuristic, options=""):
+    return ["--search", "astar(%s%s,symmetry=symmetry_state_pruning(symmetries=goal_only))" % (heuristic, options)]
+
+
+# The heuristics of doc/regular_heuristics.pdf. See README.md.
+REGULAR_ALIASES = {
+    "reg-1-2": _with_symmetry_pruning("regular(variant=REG_1_2)", ",lazy=true"),
+    "reg-1-3": _with_symmetry_pruning("regular(variant=REG_1_3)", ",lazy=true"),
+    "reg-1-4": _with_symmetry_pruning("regular(variant=REG_1_4)", ",lazy=true"),
+    "max-1-2": _with_symmetry_pruning("regular(variant=MAX_1_2)", ",lazy=true"),
+    "cegar-spt": _with_symmetry_pruning("regular(variant=CEGAR_SPT)", ",lazy=true"),
+    "oc-spt": _with_symmetry_pruning("regular(variant=OC_SPT)", ",lazy=true"),
+    "oc-np": _with_symmetry_pruning(
+        "operatorcounting([numeric_state_equation_constraints(),state_equation_constraints()],lpsolver=CLP,lprelaxation=lp)"),
+    "oc-lmcut": _with_symmetry_pruning(
+        "operatorcounting([numeric_state_equation_constraints(),state_equation_constraints(),lmcutnumeric_constraints()],"
+        "lpsolver=CLP,lprelaxation=lp)"),
+    # Half of the time limit of 30 minutes for the abstraction.
+    "cegar-offline": _with_symmetry_pruning(
+        "cegar(subtasks=[original()],max_states=infinity,pick=MIN_UNWANTED,max_time=900)"),
+    "rmax": _with_symmetry_pruning("hrmax()"),
+    "blind": _with_symmetry_pruning("blind()"),
+}
+ALIASES.update(REGULAR_ALIASES)
+
+
 PORTFOLIOS = {}
 for portfolio in os.listdir(PORTFOLIO_DIR):
     name, ext = os.path.splitext(portfolio)
@@ -149,7 +175,7 @@ for portfolio in os.listdir(PORTFOLIO_DIR):
 
 
 def show_aliases():
-    for alias in sorted(ALIASES.keys() + PORTFOLIOS.keys()):
+    for alias in sorted(list(ALIASES) + list(PORTFOLIOS)):
         print(alias)
 
 

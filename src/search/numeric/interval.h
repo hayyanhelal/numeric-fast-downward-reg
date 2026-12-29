@@ -31,9 +31,10 @@ struct Interval {
 	Interval(ap_float _number) : Interval(_number,_number) {assert(defined());};
 	Interval(); // returns an undefined interval
 	void dump() const;
-	bool extends(Interval other);
+	bool extends(const Interval& other) const;
 	bool defined() const;
 	bool contains(ap_float value) const;
+	bool contains(const Interval& other) const;
 	std::string precise_str() const;
 };
 

@@ -1,2 +1,11 @@
-driver/*.pyc
-builds/
+__pycache__/
+*.pyc
+*.o
+*.a
+/builds/
+/work/
+/output
+/output.sas
+/sas_plan*
+/results/my_results.csv
+/src/search/bliss-0.73/bliss

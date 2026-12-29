@@ -23,6 +23,9 @@ class NumericStateEquationConstraints : public ConstraintGenerator {
     double epsilon;
     std::vector<int> index_constraints_goals;
     std::vector<int> index_constraints_variables;
+    // Variables changed by an effect that eff_list does not capture
+    // (assignments, linear or conditional effects): no constraints on them.
+    std::vector<bool> non_simple_variable;
 
 
 public:

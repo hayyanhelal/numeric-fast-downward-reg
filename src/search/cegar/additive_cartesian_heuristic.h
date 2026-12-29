@@ -76,6 +76,7 @@ class AdditiveCartesianHeuristic : public Heuristic {
     std::vector<std::unique_ptr<CartesianHeuristic>> heuristics;
     int num_abstractions;
     int num_states;
+    bool debug;
 
     void reduce_remaining_costs(const std::vector<int> &saturated_costs);
     std::shared_ptr<AbstractTask> get_remaining_costs_task(

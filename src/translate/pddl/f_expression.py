@@ -7,6 +7,8 @@ class FunctionalExpression(object):
     def __init__(self, parts):
         self.parts = tuple(parts)
         self.hash = hash((self.__class__, self.parts))
+    def __hash__(self):
+        return self.hash
     def __ne__(self, other):
         return not self == other
     def free_variables(self):
@@ -59,6 +61,7 @@ class ArithmeticExpression(FunctionalExpression):
         return (self.hash == other.hash and
                 self.__class__ == other.__class__ and
                 self.parts == other.parts)
+    __hash__ = FunctionalExpression.__hash__
     def rename_variables(self, renamings={}):
         return self.__class__([part.rename_variables(renamings)
                                for part in self.parts])
@@ -136,6 +139,8 @@ class NumericConstant(FunctionalExpression):
         self.value = value
     def __eq__(self, other):
         return (self.__class__ == other.__class__ and self.value == other.value)
+    def __hash__(self):
+        return hash((self.__class__.__name__, self.value))
     def __str__(self):
         return "%s %s" % (self.__class__.__name__, self.value)
     def _dump(self):

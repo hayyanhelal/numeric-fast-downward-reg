@@ -113,7 +113,7 @@ protected:
     std::list<UnaryOperator *> applicable_axioms;
     std::vector<std::string> debug_fact_names;
 	void setup_exploration(const State &state);
-	void relaxed_exploration();
+	bool relaxed_exploration();
     Proposition *get_proposition(const FactProxy &fact);
 	UnaryEffect get_effect(EffectProxy effect);
 	UnaryEffect get_effect(AssEffectProxy num_effect);

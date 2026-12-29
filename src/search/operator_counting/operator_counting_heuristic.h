@@ -18,6 +18,7 @@ class ConstraintGenerator;
 class OperatorCountingHeuristic : public Heuristic {
     std::vector<std::shared_ptr<ConstraintGenerator>> constraint_generators;
     lp::LPSolver lp_solver;
+    bool integral_costs;
 protected:
     virtual void initialize() override;
     virtual ap_float compute_heuristic(const GlobalState &global_state) override;

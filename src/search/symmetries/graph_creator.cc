@@ -59,8 +59,9 @@ GraphCreator::~GraphCreator() {
     // Nothing to delete here
 }
 
-int GraphCreator::float_to_int(ap_float value) const {
-    return static_cast<int>(std::round(value / precision));
+long long GraphCreator::float_to_int(ap_float value) const {
+    // long long: with int, values above 21474 overflow and all get the same color
+    return std::llround(value / precision);
 }
 
 bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<AbstractTask> task) const {
@@ -146,7 +147,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
     int dummy_var_idx = g->add_vertex(dummy_color);
 
     // add vertices for numeric constants
-    std::unordered_map<int, unsigned int> constant_to_color; 
+    std::unordered_map<long long, unsigned int> constant_to_color; 
     for (OperatorProxy op : task_proxy.get_operators()) {
         for (int pre : numeric_task.get_action_num_list(op.get_id())){
             for (int i : numeric_task.get_numeric_conditions_id(pre)){
@@ -159,14 +160,14 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                             denominator = std::fabs(coeff);
                             first = false;
                         }
-                        int normalized_coeff = float_to_int(coeff / denominator);
+                        long long normalized_coeff = float_to_int(coeff / denominator);
                         if (constant_to_color.find(normalized_coeff) == constant_to_color.end()) {
                             constant_to_color.insert(std::make_pair(normalized_coeff, current_color));
                             current_color += 1;
                         }
                     }
                 }
-                int normalized_constant = float_to_int(lnc.constant / denominator);
+                long long normalized_constant = float_to_int(lnc.constant / denominator);
                 if (constant_to_color.find(normalized_constant) == constant_to_color.end()) {
                     constant_to_color.insert(std::make_pair(normalized_constant, current_color));
                     current_color += 1;
@@ -175,7 +176,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
 
             for (ap_float k : numeric_task.get_action_eff_list(op.get_id())) {
                 if (std::fabs(k) >= precision) {
-                    int normalized_k = float_to_int(k);
+                    long long normalized_k = float_to_int(k);
                     if (constant_to_color.find(normalized_k) == constant_to_color.end()) {
                         constant_to_color.insert(std::make_pair(normalized_k, current_color));
                         current_color += 1;
@@ -192,7 +193,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                             denominator = std::fabs(coeff);
                             first = false;
                         }
-                        int normalized_coeff = float_to_int(coeff / denominator);
+                        long long normalized_coeff = float_to_int(coeff / denominator);
                         if (constant_to_color.find(normalized_coeff) == constant_to_color.end()) {
                             constant_to_color.insert(std::make_pair(normalized_coeff, current_color));
                             current_color += 1;
@@ -200,7 +201,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                     }
                 }
                 ap_float constant = numeric_task.get_action_linear_constants(op.get_id())[i];
-                int normalized_constant = float_to_int(constant / denominator);
+                long long normalized_constant = float_to_int(constant / denominator);
                 if (constant_to_color.find(normalized_constant) == constant_to_color.end()) {
                     constant_to_color.insert(std::make_pair(normalized_constant, current_color));
                     current_color += 1;
@@ -219,14 +220,14 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                         denominator = std::fabs(coeff);
                         first = false;
                     }
-                    int normalized_coeff = float_to_int(coeff / denominator);
+                    long long normalized_coeff = float_to_int(coeff / denominator);
                     if (constant_to_color.find(normalized_coeff) == constant_to_color.end()) {
                         constant_to_color.insert(std::make_pair(normalized_coeff, current_color));
                         current_color += 1;
                     }
                 }
             }
-            int normalized_constant = float_to_int(lnc.constant / denominator);
+            long long normalized_constant = float_to_int(lnc.constant / denominator);
             if (constant_to_color.find(normalized_constant) == constant_to_color.end()) {
                 constant_to_color.insert(std::make_pair(normalized_constant, current_color));
                 current_color += 1;
@@ -235,18 +236,18 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
     }
 
     // determine colors for operators
-    std::unordered_map<int, unsigned int> cost_to_color; 
+    std::unordered_map<long long, unsigned int> cost_to_color; 
     for (OperatorProxy op : task_proxy.get_operators()) {
-        int cost = float_to_int(op.get_cost());
+        long long cost = float_to_int(op.get_cost());
         if (cost_to_color.find(cost) == cost_to_color.end()) {
             cost_to_color.insert(std::make_pair(cost, current_color));
             current_color += 1;
         }
     }
     // determine colors for axioms 
-    std::unordered_map<int, unsigned int> axiom_cost_to_color; 
+    std::unordered_map<long long, unsigned int> axiom_cost_to_color; 
     for (OperatorProxy op : task_proxy.get_axioms()) {
-        int cost = float_to_int(op.get_cost());
+        long long cost = float_to_int(op.get_cost());
         if (axiom_cost_to_color.find(cost) == axiom_cost_to_color.end()) {
             axiom_cost_to_color.insert(std::make_pair(cost, current_color));
             current_color += 1;
@@ -259,7 +260,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
     unsigned int goal_color = current_color + 3;
 
     // add vertices for operators
-    std::unordered_map<std::pair<int, int>, unsigned int> num_var_constant_to_idx;
+    std::unordered_map<std::pair<int, long long>, unsigned int> num_var_constant_to_idx;
     for (auto op : task_proxy.get_operators()) {
         unsigned int op_color = cost_to_color[float_to_int(op.get_cost())];
         unsigned int op_idx = g->add_vertex(op_color);
@@ -294,7 +295,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                             first = false;
                         }
                         int var_idx = Permutation::get_index_by_num_regular_id(j);
-                        int coeff = float_to_int(lnc.coefficients[j] / denominator);
+                        long long coeff = float_to_int(lnc.coefficients[j] / denominator);
                         auto key = std::make_pair(var_idx, coeff);
                         auto result = num_var_constant_to_idx.find(key);
                         if (result == num_var_constant_to_idx.end()) {
@@ -309,7 +310,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                         }
                     }
                 }
-                int constant = float_to_int(lnc.constant / denominator);
+                long long constant = float_to_int(lnc.constant / denominator);
                 auto key = std::make_pair(dummy_var_idx, constant);
                 auto result = num_var_constant_to_idx.find(key);
                 if (result == num_var_constant_to_idx.end()) {
@@ -330,7 +331,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
             if (std::fabs(k) >= precision) {
                 unsigned int eff_idx = g->add_vertex(effect_color);
                 g->add_edge(op_idx, eff_idx);
-                int k_int = float_to_int(k);
+                long long k_int = float_to_int(k);
                 int var_idx = Permutation::get_index_by_num_regular_id(i);
                 g->add_edge(eff_idx, var_idx);
                 auto key = std::make_pair(dummy_var_idx, k_int);
@@ -367,7 +368,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                         first = false;
                     }
                     int var_idx = Permutation::get_index_by_num_regular_id(j);
-                    int coeff_int = float_to_int(coeff / denominator);
+                    long long coeff_int = float_to_int(coeff / denominator);
                     auto key = std::make_pair(var_idx, coeff_int);
                     auto result = num_var_constant_to_idx.find(key);
                     if (result == num_var_constant_to_idx.end()) {
@@ -386,7 +387,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
 
             ap_float constant = numeric_task.get_action_linear_constants(op.get_id())[i];
             if (std::fabs(constant) >= precision) {
-                int constant_int = float_to_int(constant / denominator);
+                long long constant_int = float_to_int(constant / denominator);
                 auto key = std::make_pair(dummy_var_idx, constant_int);
                 auto result = num_var_constant_to_idx.find(key);
                 if (result == num_var_constant_to_idx.end()) {
@@ -439,7 +440,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                             first = false;
                         }
                         int var_idx = Permutation::get_index_by_num_regular_id(j);
-                        int coeff = float_to_int(lnc.coefficients[j] / denominator);
+                        long long coeff = float_to_int(lnc.coefficients[j] / denominator);
                         auto key = std::make_pair(var_idx, coeff);
                         auto result = num_var_constant_to_idx.find(key);
                         if (result == num_var_constant_to_idx.end()) {
@@ -454,7 +455,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                         }
                     }
                 }
-                int constant = float_to_int(lnc.constant / denominator);
+                long long constant = float_to_int(lnc.constant / denominator);
                 auto key = std::make_pair(dummy_var_idx, constant);
                 auto result = num_var_constant_to_idx.find(key);
                 if (result == num_var_constant_to_idx.end()) {
@@ -502,7 +503,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                         first = false;
                     }
                     int var_idx = Permutation::get_index_by_num_regular_id(j);
-                    int coeff = float_to_int(lnc.coefficients[j] / denominator);
+                    long long coeff = float_to_int(lnc.coefficients[j] / denominator);
                     auto key = std::make_pair(var_idx, coeff);
                     auto result = num_var_constant_to_idx.find(key);
                     if (result == num_var_constant_to_idx.end()) {
@@ -517,7 +518,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const std::shared_ptr<
                     }
                 }
             }
-            int constant = float_to_int(lnc.constant / denominator);
+            long long constant = float_to_int(lnc.constant / denominator);
             auto key = std::make_pair(dummy_var_idx, constant);
             auto result = num_var_constant_to_idx.find(key);
             if (result == num_var_constant_to_idx.end()) {

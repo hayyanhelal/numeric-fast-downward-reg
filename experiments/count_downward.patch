@@ -1,0 +1,383 @@
+diff --git a/src/search/lp/OsiIPCpxSolverInterface.cc b/src/search/lp/OsiIPCpxSolverInterface.cc
+index 3e57d92..a73b79c 100644
+--- a/src/search/lp/OsiIPCpxSolverInterface.cc
++++ b/src/search/lp/OsiIPCpxSolverInterface.cc
+@@ -1,3 +1,4 @@
++#ifdef COIN_HAS_IPCPLEX
+ #include "OsiIPCpxSolverInterface.h"
+ #ifdef USE_LP
+ 
+@@ -120,4 +121,5 @@ void OsiIPCpxSolverInterface::setColName(int colIndex, std::string  name){
+     var[colIndex].setName(name.c_str());
+ }
+ 
+-#endif
+\ No newline at end of file
++#endif
++#endif
+diff --git a/src/search/numeric_operator_counting/numeric_helper.cc b/src/search/numeric_operator_counting/numeric_helper.cc
+index 21e20d3..984d2ae 100644
+--- a/src/search/numeric_operator_counting/numeric_helper.cc
++++ b/src/search/numeric_operator_counting/numeric_helper.cc
+@@ -655,47 +655,46 @@ void NumericTaskProxy::build_actions(const TaskProxy &task, bool separate_consta
+ }
+ 
+ void NumericTaskProxy::build_mutex_actions(const TaskProxy &task) {
+-  // cout << "---"  << endl;
++  // Only the facts of the actions are stored. Storing all pairs of mutex actions needed about 48 bytes per pair, i.e.
++  // 8.8 GB for 13,561 actions (mprime p18), and only the compilations use them.
+   OperatorsProxy ops = task.get_operators();
+-  VariablesProxy vars = task.get_variables();
+-  mutex_actions.assign(ops.size(), set<int>());
++  mutex_preconditions.assign(ops.size(), vector<pair<int, int>>());
++  mutex_effects.assign(ops.size(), vector<pair<int, int>>());
++  mutex_forget.assign(ops.size(), false);
++  n_mutex_variables = task.get_variables().size();
+   for (size_t op_id = 0; op_id < ops.size(); ++op_id) {
+-    // two actions are mutex
+     const OperatorProxy &op = ops[op_id];
+-    vector<int> precondition(vars.size(), -1);
+-    vector<int> postcondition(vars.size(), -1);
+-    for (FactProxy condition : op.get_preconditions()) {
+-      int pre_var_id = condition.get_variable().get_id();
+-      precondition[pre_var_id] = condition.get_value();
+-    }
++    for (FactProxy condition : op.get_preconditions())
++      mutex_preconditions[op_id].push_back(make_pair(condition.get_variable().get_id(), condition.get_value()));
+     for (EffectProxy effect_proxy : op.get_effects()) {
+       FactProxy effect = effect_proxy.get_fact();
+-      int var = effect.get_variable().get_id();
+-      postcondition[var] = effect.get_value();
++      mutex_effects[op_id].push_back(make_pair(effect.get_variable().get_id(), effect.get_value()));
+     }
+-    //
+-    for (size_t op_a_id = 0; op_a_id < ops.size(); ++op_a_id) {
+-      if (op_id == op_a_id) continue;
+-      const OperatorProxy &op_a = ops[op_a_id];
+-      for (EffectProxy effect_proxy : op_a.get_effects()) {
+-        FactProxy effect = effect_proxy.get_fact();
+-        int var = effect.get_variable().get_id();
+-        int post = effect.get_value();
+-        // This is a SHAMEFUL HACK when you apply the tnf transformation
+-        if (op_a.get_name().find("forget") == 0 &&
+-            ops[op_id].get_name().find("forget") == 0)
+-          continue;
+-        if ((precondition[var] != post && precondition[var] != -1) ||
+-            (postcondition[var] != post)) {
+-          mutex_actions[op_id].insert(op_a_id);
+-          // if (op_a.get_name().find("forget")==0 &&
+-          // ops[op_id].get_name().find("forget")==0)
+-          //    cout << op_a.get_name() << " " << ops[op_id].get_name() << " are
+-          //    mutex" << endl;
+-        }
++    mutex_forget[op_id] = op.get_name().find("forget") == 0;
++  }
++}
++
++set<int> NumericTaskProxy::get_mutex_actions(int op_id) const {
++  set<int> result;
++  vector<int> precondition(n_mutex_variables, -1);
++  vector<int> postcondition(n_mutex_variables, -1);
++  for (const auto &fact : mutex_preconditions[op_id])
++    precondition[fact.first] = fact.second;
++  for (const auto &fact : mutex_effects[op_id])
++    postcondition[fact.first] = fact.second;
++  for (size_t op_a_id = 0; op_a_id < mutex_effects.size(); ++op_a_id) {
++    if (static_cast<size_t>(op_id) == op_a_id) continue;
++    // This is a SHAMEFUL HACK when you apply the tnf transformation
++    if (mutex_forget[op_a_id] && mutex_forget[op_id]) continue;
++    for (const auto &fact : mutex_effects[op_a_id]) {
++      int var = fact.first, post = fact.second;
++      if ((precondition[var] != post && precondition[var] != -1) || postcondition[var] != post) {
++        result.insert(op_a_id);
++        break;
+       }
+     }
+   }
++  return result;
+ }
+ 
+ void NumericTaskProxy::generate_possible_achievers(const TaskProxy &task) {
+diff --git a/src/search/numeric_operator_counting/numeric_helper.h b/src/search/numeric_operator_counting/numeric_helper.h
+index 66f5f16..946ded1 100644
+--- a/src/search/numeric_operator_counting/numeric_helper.h
++++ b/src/search/numeric_operator_counting/numeric_helper.h
+@@ -252,7 +252,7 @@ class NumericTaskProxy {
+   const std::string &get_proposition_name(int p_id) const { return proposition_names[p_id]; }
+   double get_small_m(int p_id) const { return small_m[p_id]; }
+   double get_epsilon(int p_id) const { return epsilon[p_id]; }
+-  const std::set<int> &get_mutex_actions(int op_id) const { return mutex_actions[op_id]; }
++  std::set<int> get_mutex_actions(int op_id) const;  // computed when it is asked for
+   bool get_dominance(int i, int j) const { return dominance_conditions[i][j]; }
+   static bool redundant_constraints;
+ 
+@@ -324,7 +324,10 @@ class NumericTaskProxy {
+                                 // greater, 0, otherwise;
+ 
+   // mutex actions
+-  std::vector<std::set<int>> mutex_actions;
++  std::vector<std::vector<std::pair<int, int>>> mutex_preconditions;  // (variable, value) of each action
++  std::vector<std::vector<std::pair<int, int>>> mutex_effects;
++  std::vector<bool> mutex_forget;
++  size_t n_mutex_variables = 0;
+ 
+   std::vector<std::vector<bool>> dominance_conditions;
+ };
+diff --git a/src/search/numeric_pdbs/pattern_database.cc b/src/search/numeric_pdbs/pattern_database.cc
+index 071c2e0..611adf5 100644
+--- a/src/search/numeric_pdbs/pattern_database.cc
++++ b/src/search/numeric_pdbs/pattern_database.cc
+@@ -6,6 +6,7 @@
+ #include "open_list.h"
+ #include "causal_graph.h"
+ 
++#include "../globals.h"
+ #include "../priority_queue.h"
+ 
+ #include "../tasks/projected_task.h"
+@@ -1236,7 +1237,9 @@ pair<bool, ap_float> PatternDatabase::get_value(const State &state) {
+     size_t abs_state_id = state_registry->get_id(abs_state);
+     if (abs_state_id == numeric_limits<size_t>::max()) {
+         // we have not seen an abstract state that corresponds to state
+-        if (exhausted_abstract_state_space) {
++        // With symmetries, the search replaces a state by a symmetric one, which may be unreachable, so it need not be in the
++        // PDB even if all reachable abstract states are. It is no dead end then (zenotravel p1 was reported as unsolvable).
++        if (exhausted_abstract_state_space && !g_symmetry_graph) {
+             // here we can guarantee that state is indeed a deadend
+             return {true, numeric_limits<ap_float>::max()};
+         } else if (is_abstract_goal_state(state)) {
+@@ -1271,7 +1274,9 @@ pair<bool, ap_float> PatternDatabase::get_value(const NumericState &state) {
+ 
+     if (abs_state_id == numeric_limits<size_t>::max()) {
+         // we have not seen an abstract state that corresponds to state
+-        if (exhausted_abstract_state_space) {
++        // With symmetries, the search replaces a state by a symmetric one, which may be unreachable, so it need not be in the
++        // PDB even if all reachable abstract states are. It is no dead end then (zenotravel p1 was reported as unsolvable).
++        if (exhausted_abstract_state_space && !g_symmetry_graph) {
+             // here we can guarantee that state is indeed a deadend
+             return {true, numeric_limits<ap_float>::max()};
+         }
+diff --git a/src/search/search_space.cc b/src/search/search_space.cc
+index 633279f..a1d03d0 100644
+--- a/src/search/search_space.cc
++++ b/src/search/search_space.cc
+@@ -214,6 +214,7 @@ void SearchSpace::trace_path_symmetry(const GlobalState &goal_state,
+             if (new_state.get_id() == state.get_id() || new_state.same_values(state)) {
+                 if (min_op == nullptr || op->get_cost() < min_cost) {
+                     min_op = op;
++                    min_cost = op->get_cost();
+                 }
+             } 
+         }
+diff --git a/src/search/symmetries/graph_creator.cc b/src/search/symmetries/graph_creator.cc
+index c1d2c54..6a3df9b 100644
+--- a/src/search/symmetries/graph_creator.cc
++++ b/src/search/symmetries/graph_creator.cc
+@@ -59,8 +59,9 @@ GraphCreator::~GraphCreator() {
+     // Nothing to delete here
+ }
+ 
+-int GraphCreator::float_to_int(ap_float value) const {
+-    return static_cast<int>(std::round(value / precision));
++long long GraphCreator::float_to_int(ap_float value) const {
++    // long long: with int, values above 21474 overflow and all get the same color
++    return llround(value / precision);
+ }
+ 
+ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<AbstractTask> task) const {
+@@ -146,7 +147,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+     int dummy_var_idx = g->add_vertex(dummy_color);
+ 
+     // add vertices for numeric constants
+-    unordered_map<int, unsigned int> constant_to_color; 
++    unordered_map<long long, unsigned int> constant_to_color; 
+     for (OperatorProxy op : task_proxy.get_operators()) {
+         for (int pre : numeric_task.get_action_num_list(op.get_id())){
+             for (int i : numeric_task.get_numeric_conditions_id(pre)){
+@@ -159,14 +160,14 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                             denominator = std::fabs(coeff);
+                             first = false;
+                         }
+-                        int normalized_coeff = float_to_int(coeff / denominator);
++                        long long normalized_coeff = float_to_int(coeff / denominator);
+                         if (constant_to_color.find(normalized_coeff) == constant_to_color.end()) {
+                             constant_to_color.insert(make_pair(normalized_coeff, current_color));
+                             current_color += 1;
+                         }
+                     }
+                 }
+-                int normalized_constant = float_to_int(lnc.constant / denominator);
++                long long normalized_constant = float_to_int(lnc.constant / denominator);
+                 if (constant_to_color.find(normalized_constant) == constant_to_color.end()) {
+                     constant_to_color.insert(make_pair(normalized_constant, current_color));
+                     current_color += 1;
+@@ -175,7 +176,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+ 
+             for (ap_float k : numeric_task.get_action_eff_list(op.get_id())) {
+                 if (std::fabs(k) >= precision) {
+-                    int normalized_k = float_to_int(k);
++                    long long normalized_k = float_to_int(k);
+                     if (constant_to_color.find(normalized_k) == constant_to_color.end()) {
+                         constant_to_color.insert(make_pair(normalized_k, current_color));
+                         current_color += 1;
+@@ -192,7 +193,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                             denominator = std::fabs(coeff);
+                             first = false;
+                         }
+-                        int normalized_coeff = float_to_int(coeff / denominator);
++                        long long normalized_coeff = float_to_int(coeff / denominator);
+                         if (constant_to_color.find(normalized_coeff) == constant_to_color.end()) {
+                             constant_to_color.insert(make_pair(normalized_coeff, current_color));
+                             current_color += 1;
+@@ -200,7 +201,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                     }
+                 }
+                 ap_float constant = numeric_task.get_action_linear_constants(op.get_id())[i];
+-                int normalized_constant = float_to_int(constant / denominator);
++                long long normalized_constant = float_to_int(constant / denominator);
+                 if (constant_to_color.find(normalized_constant) == constant_to_color.end()) {
+                     constant_to_color.insert(make_pair(normalized_constant, current_color));
+                     current_color += 1;
+@@ -219,14 +220,14 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                         denominator = std::fabs(coeff);
+                         first = false;
+                     }
+-                    int normalized_coeff = float_to_int(coeff / denominator);
++                    long long normalized_coeff = float_to_int(coeff / denominator);
+                     if (constant_to_color.find(normalized_coeff) == constant_to_color.end()) {
+                         constant_to_color.insert(make_pair(normalized_coeff, current_color));
+                         current_color += 1;
+                     }
+                 }
+             }
+-            int normalized_constant = float_to_int(lnc.constant / denominator);
++            long long normalized_constant = float_to_int(lnc.constant / denominator);
+             if (constant_to_color.find(normalized_constant) == constant_to_color.end()) {
+                 constant_to_color.insert(make_pair(normalized_constant, current_color));
+                 current_color += 1;
+@@ -235,18 +236,18 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+     }
+ 
+     // determine colors for operators
+-    unordered_map<int, unsigned int> cost_to_color; 
++    unordered_map<long long, unsigned int> cost_to_color; 
+     for (OperatorProxy op : task_proxy.get_operators()) {
+-        int cost = float_to_int(op.get_cost());
++        long long cost = float_to_int(op.get_cost());
+         if (cost_to_color.find(cost) == cost_to_color.end()) {
+             cost_to_color.insert(make_pair(cost, current_color));
+             current_color += 1;
+         }
+     }
+     // determine colors for axioms 
+-    unordered_map<int, unsigned int> axiom_cost_to_color; 
++    unordered_map<long long, unsigned int> axiom_cost_to_color; 
+     for (OperatorProxy op : task_proxy.get_axioms()) {
+-        int cost = float_to_int(op.get_cost());
++        long long cost = float_to_int(op.get_cost());
+         if (axiom_cost_to_color.find(cost) == axiom_cost_to_color.end()) {
+             axiom_cost_to_color.insert(make_pair(cost, current_color));
+             current_color += 1;
+@@ -259,7 +260,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+     unsigned int goal_color = current_color + 3;
+ 
+     // add vertices for operators
+-    unordered_map<pair<int, int>, unsigned int> num_var_constant_to_idx;
++    unordered_map<pair<int, long long>, unsigned int> num_var_constant_to_idx;
+     for (auto op : task_proxy.get_operators()) {
+         unsigned int op_color = cost_to_color[float_to_int(op.get_cost())];
+         unsigned int op_idx = g->add_vertex(op_color);
+@@ -294,7 +295,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                             first = false;
+                         }
+                         int var_idx = Permutation::get_index_by_num_regular_id(j);
+-                        int coeff = float_to_int(lnc.coefficients[j] / denominator);
++                        long long coeff = float_to_int(lnc.coefficients[j] / denominator);
+                         auto key = make_pair(var_idx, coeff);
+                         auto result = num_var_constant_to_idx.find(key);
+                         if (result == num_var_constant_to_idx.end()) {
+@@ -309,7 +310,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                         }
+                     }
+                 }
+-                int constant = float_to_int(lnc.constant / denominator);
++                long long constant = float_to_int(lnc.constant / denominator);
+                 auto key = make_pair(dummy_var_idx, constant);
+                 auto result = num_var_constant_to_idx.find(key);
+                 if (result == num_var_constant_to_idx.end()) {
+@@ -330,7 +331,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+             if (std::fabs(k) >= precision) {
+                 unsigned int eff_idx = g->add_vertex(effect_color);
+                 g->add_edge(op_idx, eff_idx);
+-                int k_int = float_to_int(k);
++                long long k_int = float_to_int(k);
+                 int var_idx = Permutation::get_index_by_num_regular_id(i);
+                 g->add_edge(eff_idx, var_idx);
+                 auto key = make_pair(dummy_var_idx, k_int);
+@@ -367,7 +368,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                         first = false;
+                     }
+                     int var_idx = Permutation::get_index_by_num_regular_id(j);
+-                    int coeff_int = float_to_int(coeff / denominator);
++                    long long coeff_int = float_to_int(coeff / denominator);
+                     auto key = make_pair(var_idx, coeff_int);
+                     auto result = num_var_constant_to_idx.find(key);
+                     if (result == num_var_constant_to_idx.end()) {
+@@ -386,7 +387,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+ 
+             ap_float constant = numeric_task.get_action_linear_constants(op.get_id())[i];
+             if (std::fabs(constant) >= precision) {
+-                int constant_int = float_to_int(constant / denominator);
++                long long constant_int = float_to_int(constant / denominator);
+                 auto key = make_pair(dummy_var_idx, constant_int);
+                 auto result = num_var_constant_to_idx.find(key);
+                 if (result == num_var_constant_to_idx.end()) {
+@@ -439,7 +440,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                             first = false;
+                         }
+                         int var_idx = Permutation::get_index_by_num_regular_id(j);
+-                        int coeff = float_to_int(lnc.coefficients[j] / denominator);
++                        long long coeff = float_to_int(lnc.coefficients[j] / denominator);
+                         auto key = make_pair(var_idx, coeff);
+                         auto result = num_var_constant_to_idx.find(key);
+                         if (result == num_var_constant_to_idx.end()) {
+@@ -454,7 +455,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                         }
+                     }
+                 }
+-                int constant = float_to_int(lnc.constant / denominator);
++                long long constant = float_to_int(lnc.constant / denominator);
+                 auto key = make_pair(dummy_var_idx, constant);
+                 auto result = num_var_constant_to_idx.find(key);
+                 if (result == num_var_constant_to_idx.end()) {
+@@ -502,7 +503,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                         first = false;
+                     }
+                     int var_idx = Permutation::get_index_by_num_regular_id(j);
+-                    int coeff = float_to_int(lnc.coefficients[j] / denominator);
++                    long long coeff = float_to_int(lnc.coefficients[j] / denominator);
+                     auto key = make_pair(var_idx, coeff);
+                     auto result = num_var_constant_to_idx.find(key);
+                     if (result == num_var_constant_to_idx.end()) {
+@@ -517,7 +518,7 @@ bliss::Digraph* GraphCreator::create_bliss_directed_graph(const shared_ptr<Abstr
+                     }
+                 }
+             }
+-            int constant = float_to_int(lnc.constant / denominator);
++            long long constant = float_to_int(lnc.constant / denominator);
+             auto key = make_pair(dummy_var_idx, constant);
+             auto result = num_var_constant_to_idx.find(key);
+             if (result == num_var_constant_to_idx.end()) {
+diff --git a/src/search/symmetries/graph_creator.h b/src/search/symmetries/graph_creator.h
+index 345f017..42039aa 100644
+--- a/src/search/symmetries/graph_creator.h
++++ b/src/search/symmetries/graph_creator.h
+@@ -52,7 +52,7 @@ public:
+ private:
+     Group group;
+ 
+-    int float_to_int(ap_float value) const;
++    long long float_to_int(ap_float value) const;
+     bliss::Digraph* create_bliss_directed_graph(const std::shared_ptr<AbstractTask> task) const;
+ };
+ 
