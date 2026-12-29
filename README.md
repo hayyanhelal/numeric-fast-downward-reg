@@ -53,15 +53,20 @@ the heuristic in [regular_heuristic.cc](src/search/regular/regular_heuristic.cc)
 **Supported tasks:** simple numeric planning, i.e. linear conditions and effects that add or assign constants. Conditional effects and
 disjunctive goals are not supported.
 
+## Test the installation
+
+```bash
+python3 experiments/test.py
+```
+
+It runs REG[1,2] on one easy task from each of 20 domains and compares the plan costs with our results. This takes a few minutes.
+
 ## Repeat the experiments
 
 `benchmarks/` contains the 23 domains with 20 tasks each, and two more domains that only the IPC 2023 table uses
-(`ext-plant-watering`, `pathwaysmetric`). A short test takes a few minutes:
-
-```bash
-python3 experiments/run.py --heuristics reg-1-2 --domains counters --time 60 --memory 4 --output results/test.csv
-python3 experiments/tables.py results/test.csv
-```
+(`ext-plant-watering`, `pathwaysmetric`). Most of them come from the International Planning Competitions 2023 and 2026 and from earlier papers
+on numeric planning; `production` is our own. They are included because the results depend on the exact choice of the tasks, and `rover` and
+`zenotravel` have another cost function than in the IPC 2023.
 
 The full experiment has 30 minutes and 8 GB per run, which is the default. `--jobs 4` does four runs at the same time; each needs its own
 core and its own 8 GB. One heuristic needs up to 230 hours on one core. A stopped experiment continues with the same command.
